@@ -1,0 +1,100 @@
+import sqlite3
+from pathlib import Path
+
+import streamlit as st
+
+from config.settings import APP_NAME, APP_VERSION, CANDIDATE_EVENT_DATE, DEMO_CASE_TITLE
+from src.data.m1_snapshot import load_active_snapshot, verify_snapshot
+from src.data.policy_case import PolicyCase, read_policy_case
+from src.data.policy_store import DB_PATH, PolicyStore
+from src.services.event_study_run import EXPORT_ROOT
+from src.services.research_workspace import load_case_analysis
+from src.ui.market_view import render_market
+from src.ui.policy_view import render_policy
+from src.ui.report_view import render_report
+
+
+def render_m1_snapshot(manifest: dict, case: PolicyCase) -> None:
+    evidence = manifest["time_evidence"]
+    st.caption(
+        f"案例 {manifest['event_id']} · 事件日 {manifest['event_date']}"
+        f" · 时间可信度 {manifest['time_confidence']}"
+    )
+    st.markdown(
+        "**公开时间（北京时间）** "
+        f"开会 `{evidence['conference_open_at'][11:19]}`，"
+        f"政策宣布段落时标 `{evidence['announcement_marker_at'][11:19]}`。"
+    )
+    st.markdown(
+        f"[证监会实录]({evidence['transcript_url']}) · "
+        f"[开会时间依据]({evidence['schedule_url']}) · "
+        f"[上交所休市公告]({manifest['calendar_source']})"
+    )
+    with st.expander(f"查看政策原文段落（{manifest['policy_paragraphs']} 段）"):
+        paragraphs = [f"{tag}  {text}" for tag, text in case.paragraphs.items()]
+        st.text_area("政策原文", value="\n\n".join(paragraphs), height=400, disabled=True)
+
+    st.subheader("行情覆盖")
+    st.caption(
+        f"交易日覆盖 {manifest['span_start']} 至 {manifest['span_end']}"
+        f" · T-121 至 T+1 为 {manifest['required_start']} 至 {manifest['required_end']}"
+    )
+    st.table([
+        {
+            "指数": f"{series['index_name']} {series['index_code']}",
+            "来源": series["provider"],
+            "有效日线": series["rows"],
+            "所需交易日": series["required_rows"],
+            "缺失": series["missing_required"],
+            "重复": series["duplicate_dates"],
+        }
+        for series in manifest["series"]
+    ])
+    st.caption(f"快照 {manifest['snapshot_id']} · 生成于 {manifest['prepared_at']}")
+
+
+def render_workspace(store_path: Path = DB_PATH, output_root: Path = EXPORT_ROOT) -> None:
+    st.title(APP_NAME)
+    st.caption(f"A 股政策事件研究 · V0 · {APP_VERSION}")
+    case_tab, policy, market, report = st.tabs(
+        ["案例与资料", "政策识别与复核", "市场反应", "研究报告"]
+    )
+
+    case = manifest = None
+    with case_tab:
+        st.header(DEMO_CASE_TITLE)
+        try:
+            folder, manifest = load_active_snapshot()
+            verify_snapshot(folder, manifest)
+            case = read_policy_case(folder, manifest)
+        except FileNotFoundError:
+            st.caption(f"候选事件日 {CANDIDATE_EVENT_DATE.isoformat()}")
+            st.info("本地 M1 快照缺失。请执行 `python -m scripts.m1_data prepare`。")
+        except (OSError, KeyError, ValueError) as error:
+            st.error(f"M1 快照未通过校验。{error}")
+        else:
+            render_m1_snapshot(manifest, case)
+
+    analysis = store = None
+    with policy:
+        if case is None:
+            st.info("请先准备 M1 案例与资料。")
+        else:
+            try:
+                store = PolicyStore(store_path)
+                analysis = render_policy(store, case, load_case_analysis(store, case))
+            except (OSError, sqlite3.Error, KeyError, ValueError) as error:
+                st.error(f"政策复核工作区未能载入。{error}")
+
+    saved = None
+    with market:
+        if case is None or store is None:
+            st.info("案例和复核资料就绪后可运行市场分析。")
+        else:
+            try:
+                saved = render_market(store, case, analysis, output_root)
+            except sqlite3.Error as error:
+                st.error(f"行业复核记录未能读出。{error}")
+
+    with report:
+        render_report(manifest, case, analysis, saved)

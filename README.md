@@ -1,2 +1,115 @@
 # PolicyPulse
-金融大模型课程大作业
+
+金融大模型课程大作业，面向 A 股的政策事件研究应用。当前工作版本为 `0.1.0`，覆盖 V0 M1–M5。网页「案例与资料」读取 M1 已验收的官方资料和日线快照。M2 可从命令行离线重算市场模型、异常收益（AR）和累计异常收益（CAR）。V0 的里程碑与确认状态见[开发计划](task_plan.md)。
+
+## 本地运行
+
+在 `金融大模型/PolicyPulse/` 下执行。技术基线为 Python 3.11，本机使用 Python 3.13.13 实测。若本机仅装了 3.13，创建环境时将 `py -3.11` 改为 `py -3.13`。已有该项目环境时直接安装依赖即可。
+
+~~~powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m scripts.m1_data verify
+.\.venv\Scripts\python.exe -m scripts.m2_event_study
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+~~~
+
+默认计算银行 `801780` 和非银金融 `801790`。可追加 `--industry 801780` 单算银行，重复提供 `--industry` 可指定两条序列。当前工作区已带 M1 快照，校验和运算均可离线执行。迁移时如缺少快照，运行 `.\.venv\Scripts\python.exe -m scripts.m1_data prepare` 联网重建。此操作通过检查后才更新活动快照。
+
+运行 `.\.venv\Scripts\python.exe -m streamlit run app.py` 后访问 `http://127.0.0.1:8501`，可继续查看 M1 的原文和时间依据。
+
+## M5 研究报告与无密钥复现
+
+1. 保留项目代码、M1 活动快照目录 `data/processed/v0_m1/` 和保存真实模型分析的 `data/processed/v0_m3/policy.db`。迁移时可在应用关闭后复制这些本地数据，再按「本地运行」安装依赖、校验快照并启动网页。复用已有分析、复算行情和导出 Word 可在没有 `.env` 或 LLM 环境变量的情况下完成。
+2. 在「政策识别与复核」打开已保存的真实分析，按原文复核待确认的假设。在「市场反应」选中获确认的行业，运行分析。重算会生成对应的归档结果。若需要恢复已有运行，迁移时一并复制 `data/exports/v0_m2/`。
+3. 打开「研究报告」核对事件窗口、复核依据和行业结果，然后点击「下载研究报告（DOCX）」。预览与 Word 读取同一运行。Word 包含事件日 AR、窗口 CAR、逐日结果、估计口径、引文、来源链接和运行版本。更新复核后需重新运行该行业的市场分析。
+
+本地验收产物位于 `data/exports/v0_m5/`。Word 样例页眉标有「隔离验收样例」，说明其中的复核用于测试。实际案例的待复核候选可在网页查看。验收项目与数值见[开发进度](progress.md#m5-研究报告与复现验收)。
+
+## M4 网页工作区
+
+安装 `requirements.txt` 后在项目目录运行：
+
+~~~powershell
+python -m streamlit run app.py
+~~~
+
+打开 `http://127.0.0.1:8501` 可使用单页工作区。
+
+1. 在「案例与资料」核对发布日期、发布会时标、官方正文和三条行情序列。
+2. 在「政策识别与复核」查看当前快照的真实分析，或点击「运行政策识别」。已有匹配的模型结果可离线复用。在行业假设下展开段落证据，填写复核人和理由，选择确认、修改后确认或驳回。编辑可调整机制、方向、行业代码或引文，引文需通过原文校验。
+3. 在「市场反应」勾选已确认的行业并点击「运行市场分析」。选中两个行业时，同一次运行计算两条序列。用「查看行业」切换相应的累计实际收益、AR 和 CAR 图表，并查看逐日数据和回归参数。
+
+运行结果沿用 `data/exports/v0_m2/<run_id>/`，在清单中绑定活动快照、已选行业、政策分析 ID 和复核记录 ID。重新打开应用会恢复与当前复核及行业选择匹配的已保存运行。修改决定或驳回后，页面只读取新复核版本对应的结果。
+
+M4 使用 M1 真实快照和 M3 真实模型输出在隔离数据库中完成网页联调。实际案例的复核由操作者在网页提交。结果及回归记录见[开发进度](progress.md#m4-网页联调验收)。
+
+## M3 政策识别与复核
+
+V0 M3 从 M1 的 `policy_segments.csv` 读取经校验的官方原文，通过兼容 Chat Completions 的接口分两步调用。第一步提取政策目标、工具、对象、条件和不确定性。第二步根据同一原文和提取结果生成银行 `801780`、非银金融 `801790` 的行业影响候选。候选需要逐段引文、直接或间接关系、传导机制、方向和不确定性。
+
+### 离线演练
+
+~~~powershell
+python -m scripts.m3_policy demo
+python -m scripts.m3_policy show --analysis-id "<demo 返回的 analysis_id>"
+python -m unittest discover -s tests -v
+~~~
+
+`demo` 使用人工编写的测试响应验证处理链路。证据校验、候选处理、复核和历史持久化都读取实际 M1 案例并执行生产代码。演练记录标记为 `fixture`，`handoff` 会拦截该来源。当前附有演练验收输出 `data/exports/v0_m3/local_acceptance.json`。
+
+### 配置真实模型
+
+从 `.env.example` 复制项目根目录的 `.env`，填写 `LLM_PROVIDER`、`LLM_BASE_URL`、`LLM_MODEL` 和 `LLM_API_KEY`。基址可填写兼容接口的根地址或完整 `/chat/completions` 路径。选用的模型须支持 JSON 对象响应。密钥由 `.env` 或环境变量读取，`.env` 已由 Git 忽略。本机已配置 DeepSeek V4.1 Flash，官方接口基址为 `https://api.deepseek.com`，模型标识为 `deepseek-flash`。 [DeepSeek API 接入文档](https://api-docs.deepseek.com/zh-cn/)、[JSON 输出](https://api-docs.deepseek.com/zh-cn/guides/json_mode/)。
+
+~~~powershell
+python -m scripts.m3_policy analyze
+python -m scripts.m3_policy show
+~~~
+
+本次真实验收分析 ID 为 `v0m3-a0362ce59e188f57`。复核前可用 `show --analysis-id v0m3-a0362ce59e188f57`查看原文证据和候选。
+
+重复执行 `analyze` 会复用同输入、模型配置、提示词、Schema 和行业字典的成功阶段。通过 `--refresh` 可明确发起新请求。格式校验失败、限流或可恢复连接故障每阶段最多补救一次，授权失败直接返回。成功阶段、失败尝试、延迟、响应模型、Token 等元数据保存在 `data/processed/v0_m3/policy.db`。只有模型侧实际返回的 Token 用量才会入库。
+
+### 证据与复核
+
+每条引文按文档 ID 与段号校验，折叠空白后比对对应原文。行业候选默认 `pending`。审核人结合原文判断引文是否支持政策解释及行业传导的完整链条，确认后才能形成真实行业交接。
+
+~~~powershell
+python -m scripts.m3_policy review --analysis-id "<分析 ID>" --hypothesis-id H001 --decision approved --reviewer "审核人" --reason "原文支持机制"
+python -m scripts.m3_policy review --analysis-id "<分析 ID>" --hypothesis-id H002 --decision rejected --reviewer "审核人" --reason "机制证据不足"
+python -m scripts.m3_policy handoff --analysis-id "<真实分析 ID>"
+~~~
+
+`--decision edited` 需另加 `--edit-file "<UTF-8 JSON 文件>"`。修改文件须含与 `show` 输出的 `candidate` 相同的完整字段。修改经过与原候选相同的证据和 Schema 检查，所有复核存储前后值、审核人、理由和时间。`handoff` 返回同一案例和快照下的去重行业代码及复核 ID，适用于 `approved` 和 `edited` 的真实模型候选。
+
+CLI 入口是 `scripts/m3_policy.py`，服务函数位于 `src/services/policy_analysis.py`，证据与 Schema 校验位于 `src/policy/schemas.py`。
+
+## M2 计算口径
+
+- 从 M1 快照读取已核验的公开时点和交易日历，按北京时间 15:00 划分收盘后公告，并核对计算出的事件日与 M1 一致。
+- 用当前交易日收盘点位除以前一个交易日收盘点位再减 1，获得日收益率。缺价影响该日及下一交易日的日收益率。
+- 对每个行业在 `[-120,-21]` 的行业与沪深 300 配对收益上拟合含截距 OLS。有效配对少于 80，或常数列与市场收益列秩不足时，记录原因。
+- 在 `[-1,+1]` 用行业实际收益减去模型预期收益得到 AR。窗口内 CAR 为逐日 AR 之和。若中途缺少 AR，后续 AR 仍可按日显示，CAR 从缺失处保留为空。
+- `simple_excess_return` 是行业与基准日收益的简单差，`cumulative_actual_return` 是行业实际收益按日复利，两者和 CAR 单列。CSV 的收益率字段使用小数，例如 `0.01` 表示 `1%`。CAR 方向标签采用默认阈值 `±0.001`，供后续描述性展示使用。
+
+### M2 输出
+
+每次运行在 `data/exports/v0_m2/<run_id>/` 保存结果。相同快照与计算配置可复用同一运行。不同的行业选择、数据或计算版本具有独立结果目录。
+
+| 文件 | 内容 |
+| --- | --- |
+| `summary.json` | 事件与行情版本、窗口和参数、行业状态、样本量、`alpha`、`beta`、`r_squared`、窗口 CAR 与逐日数据校验值 |
+| `daily_results.csv` | 三个相对交易日的收盘点位、实际收益、基准收益、简单超额收益、预期收益、AR、CAR、行业及基准累计实际收益 |
+
+`complete` 表示请求中的行业均完成，`partial` 表示部分行业完成，`blocked` 表示没有完整结果。若某行业失败，其状态为 `insufficient_observations`、`rank_deficient`、`nonfinite_fit` 或 `incomplete_window`。CLI 完整运行返回退出码 `0`，已保存部分或阻断结果返回 `2`，输入或读取失败返回 `1`。本机真实验收见[开发进度](progress.md)。
+
+## M1 数据与代码入口
+
+活动快照入口为 `data/processed/v0_m1/latest.json`。同级目录以 `snapshot_id` 保存完整版本。`manifest.json` 是事件与数据来源清单，`policy_segments.csv` 保留段落编号，`trade_calendar.csv` 保留 `trade_date` 和 `relative_day`，`market_daily.csv` 保留代码、分类、日期和收盘点位，源响应归档在 `raw/`。指数代码以字符串读取，保留沪深 300 的前导零。
+
+- `src/data/market_snapshot.py` 复用 M1 的快照完整性验证，并加载价格和日历。
+- `src/market/event_study.py` 实现事件日、日收益率、OLS、AR 和 CAR。
+- `src/services/event_study_run.py` 运行量化流程并发布带版本的结果，`scripts/m2_event_study.py` 是命令行入口。
+
+Git 默认忽略本地快照和输出，可通过上述命令重建。原始技术资料在上级目录。[设计核对](findings.md)记录实施口径与来源选择。
