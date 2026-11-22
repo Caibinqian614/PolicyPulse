@@ -1,0 +1,113 @@
+"""Import and review policy material in the browser."""
+
+from pathlib import Path
+import sqlite3
+
+import streamlit as st
+
+from src.data.imported_cases import ImportedCase, save_imported_case
+from src.data.policy_download import MAX_DOCUMENT_BYTES
+from src.data.policy_import import PublicationClue, Segment, import_file, import_link
+
+
+NEW_CASE = "new"
+DEMO_CASE = "demo"
+
+
+def _source(name: str, url: str) -> None:
+    if url:
+        st.link_button("打开政策来源", url)
+    else:
+        st.text(f"上传文件  {name}")
+
+
+def _clue(clue: PublicationClue) -> None:
+    if clue.evidence:
+        st.text(f"来源中的公开时间线索  {clue.evidence}")
+    else:
+        st.caption("材料中未识别到明确的公开时间，可按来源填写或留空。")
+
+
+def _preview(segments: tuple[Segment, ...]) -> None:
+    with st.expander(f"查看政策原文（{len(segments)} 段）", expanded=True):
+        blocks = [
+            f"{segment.paragraph_id}{f' · 第 {segment.page_no} 页' if segment.page_no else ''}  {segment.text}"
+            for segment in segments
+        ]
+        st.code("\n\n".join(blocks), language=None, wrap_lines=True, height=330)
+
+
+def render_new_case(store_path: Path) -> None:
+    st.header("新建分析")
+    mode = st.radio("材料来源", ["官方政策链接", "上传文件"], horizontal=True)
+    if mode == "官方政策链接":
+        url = st.text_input("政策链接", placeholder="https://www.gov.cn/…", max_chars=2000)
+    else:
+        file = st.file_uploader("政策文件", type=["pdf", "docx"], max_upload_size=MAX_DOCUMENT_BYTES // (1024 * 1024))
+        st.caption("支持有文字层的 PDF 和 DOCX，每份最多 10 MiB。")
+
+    fingerprint = (mode, url.strip()) if mode == "官方政策链接" else (mode, file.file_id if file else None)
+    if st.button("提取正文", type="primary"):
+        st.session_state.pop("m6_draft", None)
+        try:
+            if mode == "官方政策链接":
+                draft = import_link(url)
+            elif file is not None:
+                draft = import_file(file.name, file.getvalue())
+            else:
+                raise ValueError("请先上传政策文件。")
+        except ValueError as error:
+            st.error(str(error))
+        else:
+            st.session_state["m6_draft"] = draft
+            st.session_state["m6_draft_input"] = fingerprint
+            st.session_state["m6_draft_revision"] = st.session_state.get("m6_draft_revision", 0) + 1
+
+    draft = st.session_state.get("m6_draft")
+    if draft is None or st.session_state.get("m6_draft_input") != fingerprint:
+        return
+
+    st.subheader("核对材料")
+    _source(draft.source_name, draft.final_url)
+    _clue(draft.clue)
+    revision = st.session_state["m6_draft_revision"]
+    _preview(draft.segments)
+    with st.form(f"m6_save_{revision}"):
+        name = st.text_input("案例标题", draft.title, max_chars=240)
+        left, right = st.columns(2)
+        with left:
+            day = st.text_input("公开日期", draft.clue.date, placeholder="YYYY-MM-DD", max_chars=10)
+        with right:
+            clock = st.text_input("公开时间（北京时间）", draft.clue.time, placeholder="HH:MM，可留空", max_chars=8)
+        evidence = st.text_area("公开时间依据", draft.clue.evidence, max_chars=500)
+        submitted = st.form_submit_button("保存案例", type="primary")
+
+    if submitted:
+        try:
+            case_id, inserted = save_imported_case(
+                store_path, draft, title=name, day=day, clock=clock, evidence=evidence,
+            )
+        except (OSError, sqlite3.Error, ValueError) as error:
+            st.error(f"案例未保存。{error}")
+        else:
+            st.session_state.pop("m6_draft", None)
+            st.session_state["m6_next_case"] = case_id
+            st.session_state["m6_notice"] = "案例已保存。" if inserted else "相同正文已归档，已打开原案例。"
+            st.rerun()
+
+
+def render_imported_case(case: ImportedCase) -> None:
+    st.header("案例与资料")
+    st.text(case.title)
+    st.caption(f"案例 {case.case_id} · 文档 {case.doc_id}")
+    _source(case.source_name, case.final_url)
+    shown = {
+        "datetime": case.published_at,
+        "date": f"{case.published_date}（仅日期）",
+        "unknown": "待确认",
+    }
+    st.text(f"已登记公开时间  {shown[case.time_precision]}")
+    if case.time_evidence:
+        st.text(f"时间依据  {case.time_evidence}")
+    _clue(case.clue)
+    _preview(case.segments)

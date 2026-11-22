@@ -4,11 +4,13 @@ from pathlib import Path
 import streamlit as st
 
 from config.settings import APP_NAME, APP_VERSION, CANDIDATE_EVENT_DATE, DEMO_CASE_TITLE
+from src.data.imported_cases import CASES_DB, list_imported_cases, load_imported_case
 from src.data.m1_snapshot import load_active_snapshot, verify_snapshot
 from src.data.policy_case import PolicyCase, read_policy_case
 from src.data.policy_store import DB_PATH, PolicyStore
 from src.services.event_study_run import EXPORT_ROOT
 from src.services.research_workspace import load_case_analysis
+from src.ui.case_view import DEMO_CASE, NEW_CASE, render_imported_case, render_new_case
 from src.ui.market_view import render_market
 from src.ui.policy_view import render_policy
 from src.ui.report_view import render_report
@@ -53,9 +55,54 @@ def render_m1_snapshot(manifest: dict, case: PolicyCase) -> None:
     st.caption(f"快照 {manifest['snapshot_id']} · 生成于 {manifest['prepared_at']}")
 
 
-def render_workspace(store_path: Path = DB_PATH, output_root: Path = EXPORT_ROOT) -> None:
+def render_workspace(
+    store_path: Path = DB_PATH, output_root: Path = EXPORT_ROOT, cases_path: Path = CASES_DB,
+) -> None:
     st.title(APP_NAME)
-    st.caption(f"A 股政策事件研究 · V0 · {APP_VERSION}")
+    st.caption(f"A 股政策事件研究 · {APP_VERSION}")
+
+    labels = {DEMO_CASE: "体验示例 · 2024-09-24 金融政策发布会", NEW_CASE: "新建分析"}
+    try:
+        labels.update(list_imported_cases(cases_path))
+    except (OSError, sqlite3.Error):
+        st.error("暂时无法读取已保存案例，请检查案例数据库。")
+
+    next_case = st.session_state.pop("m6_next_case", None)
+    left, right = st.columns([4, 1], vertical_alignment="bottom")
+    with right:
+        if st.button("新建分析", key="m6_start"):
+            next_case = NEW_CASE
+    if next_case in labels:
+        st.session_state["m6_active_case"] = next_case
+    elif "m6_active_case" not in st.session_state:
+        bookmarked = st.query_params.get("case", DEMO_CASE)
+        st.session_state["m6_active_case"] = bookmarked if bookmarked in labels else DEMO_CASE
+    elif st.session_state["m6_active_case"] not in labels:
+        st.session_state["m6_active_case"] = DEMO_CASE
+    with left:
+        selected = st.selectbox("当前案例", list(labels), format_func=labels.__getitem__, key="m6_active_case")
+    if st.query_params.get("case") != selected:
+        st.query_params["case"] = selected
+    if notice := st.session_state.pop("m6_notice", None):
+        st.success(notice)
+
+    if selected == NEW_CASE:
+        render_new_case(cases_path)
+    elif selected == DEMO_CASE:
+        _render_demo_workspace(store_path, output_root)
+    else:
+        try:
+            case = load_imported_case(cases_path, selected)
+        except (OSError, sqlite3.Error, TypeError, ValueError):
+            st.error("已保存的案例暂时无法打开。")
+        else:
+            if case is not None:
+                render_imported_case(case)
+            else:
+                st.info("当前案例已不可用，请在上方选择其他案例。")
+
+
+def _render_demo_workspace(store_path: Path, output_root: Path) -> None:
     case_tab, policy, market, report = st.tabs(
         ["案例与资料", "政策识别与复核", "市场反应", "研究报告"]
     )
