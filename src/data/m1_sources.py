@@ -140,9 +140,11 @@ def sw_taxonomy_matches(document: bytes, code: str, name: str) -> bool:
     return bool(re.search(rf"{code}\.SI[\s|]+{name}[\s|]+L1\b", text))
 
 
-def source_prices(body: bytes, code: str) -> list[tuple[str, object]]:
+def source_prices(
+    body: bytes, code: str, *, sw_codes: tuple[str, ...] = SW_CODES,
+) -> list[tuple[str, object]]:
     payload = json.loads(body)
-    if code in SW_CODES:
+    if code in sw_codes:
         entries = payload.get("data")
         if not isinstance(entries, list) or not entries:
             raise ValueError(f"{code} 申万行情响应为空。")

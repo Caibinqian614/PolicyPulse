@@ -54,10 +54,11 @@ def run_industry_study(
     event_date: date,
     industry_closes: Mapping[date, float],
     benchmark_closes: Mapping[date, float],
+    *, estimation_window: tuple[int, int] = ESTIMATION_WINDOW, event_window: tuple[int, int] = EVENT_WINDOW,
 ) -> tuple[dict, list[dict]]:
     event_position = calendar.index(event_date)
-    estimation_start, estimation_end = ESTIMATION_WINDOW
-    event_start, event_end = EVENT_WINDOW
+    estimation_start, estimation_end = estimation_window
+    event_start, event_end = event_window
     if (
         event_position + min(estimation_start, event_start) - 1 < 0
         or event_position + max(estimation_end, event_end) >= len(calendar)

@@ -1,0 +1,166 @@
+"""Archive official historical closes and the exchange sessions used for M8."""
+
+import json
+import ssl
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, time
+from math import isfinite
+from pathlib import Path
+from urllib.parse import urlencode
+
+from config.settings import MARKET_BENCHMARK
+from src.data.artifacts import persist_artifacts
+from src.data.m1_snapshot import json_bytes, sha256
+from src.data.m1_sources import BENCHMARK_URL, SW_INTERMEDIATE_URL, SW_URL, fetch, source_prices
+from src.data.market_snapshot import MarketSnapshot
+from src.market.event_study import CHINA_TIME
+from src.market.trading_calendar import CALENDAR_SOURCES, CALENDAR_VERSION
+from src.policy.schemas import IMPORTED_INDUSTRIES
+
+
+MARKET_ROOT = Path(__file__).resolve().parents[2] / "data" / "processed" / "v02_m8"
+BENCHMARK = MARKET_BENCHMARK[1]
+SOURCE_VERSION = "sws-csi-close-1"
+
+
+def _normalize_closes(
+    raw: bytes, code: str, calendar: tuple[date, ...],
+) -> tuple[dict[str, float], int]:
+    expected = set(calendar)
+    prices: dict[str, float] = {}
+    duplicates = 0
+    for raw_day, raw_close in source_prices(raw, code, sw_codes=tuple(IMPORTED_INDUSTRIES)):
+        day = date.fromisoformat(str(raw_day))
+        if day < calendar[0] or day > calendar[-1]:
+            continue
+        if day not in expected:
+            raise ValueError(f"{code} 在非交易日 {day} 返回收盘点位。")
+        value = float(raw_close)
+        if not isfinite(value) or value <= 0:
+            raise ValueError(f"{code} {day} 的收盘点位无效。")
+        key = day.isoformat()
+        if key in prices:
+            if prices[key] != value:
+                raise ValueError(f"{code} {day} 存在互相冲突的收盘点位。")
+            duplicates += 1
+        prices[key] = value
+    if not prices:
+        raise ValueError(f"{code} 在所需日期内没有收盘点位。")
+    return prices, duplicates
+
+
+def _request_content(codes: list[str], calendar: tuple[date, ...]) -> dict:
+    return {
+        "codes": sorted(codes),
+        "calendar_version": CALENDAR_VERSION,
+        "source_version": SOURCE_VERSION,
+        "sessions": [day.isoformat() for day in calendar],
+    }
+
+
+def _read_snapshot(folder: Path, prefix: str) -> MarketSnapshot:
+    content = (folder / "manifest.json").read_bytes()
+    if folder.name != prefix + sha256(content)[:20]:
+        raise ValueError("行情快照清单校验失败。")
+    snapshot = json.loads(content)
+    payloads = {}
+    for name, digest in snapshot["files"].items():
+        if "/" in name or "\\" in name:
+            raise ValueError("行情快照含无效文件名。")
+        body = (folder / name).read_bytes()
+        if sha256(body) != digest:
+            raise ValueError(f"行情快照文件 {name} 校验失败。")
+        payloads[name] = body
+    prices = json.loads(payloads["closes.json"])
+    return MarketSnapshot(
+        {**snapshot, "snapshot_id": folder.name},
+        tuple(date.fromisoformat(item) for item in snapshot["request"]["sessions"]),
+        {code: {date.fromisoformat(day): price for day, price in rows.items()} for code, rows in prices.items()},
+    )
+
+
+def load_or_fetch_market(
+    codes: list[str], calendar: tuple[date, ...], root: Path = MARKET_ROOT, *, refresh: bool = False,
+) -> MarketSnapshot:
+    codes = sorted(set(codes))
+    if not codes or not set(codes).issubset(IMPORTED_INDUSTRIES):
+        raise ValueError("请从当前可用的申万一级行业中选择至少一个行业。")
+    if not calendar or tuple(sorted(set(calendar))) != calendar:
+        raise ValueError("行情窗口需要唯一且升序的交易日历。")
+
+    request = _request_content(codes, calendar)
+    prefix = f"m8-snapshot-{sha256(json_bytes(request))[:20]}-"
+    snapshots = root / "snapshots"
+    if not refresh:
+        for folder in sorted(snapshots.glob(prefix + "*"), key=lambda item: item.stat().st_mtime_ns, reverse=True):
+            try:
+                data = _read_snapshot(folder, prefix)
+            except (OSError, ValueError, KeyError):
+                continue
+            if data.manifest["request"] == request:
+                return data
+
+    now = datetime.now(CHINA_TIME)
+    if calendar[-1] > now.date() or (calendar[-1] == now.date() and now.time() < time(15)):
+        raise ValueError(f"窗口截止 {calendar[-1]} 的日线尚未收盘。可查看已完成的较短窗口。")
+
+    start, end = calendar[0], calendar[-1]
+    urls = {
+        code: SW_URL + "?" + urlencode({"swindexcode": code, "period": "DAY"})
+        for code in codes
+    }
+    urls[BENCHMARK] = BENCHMARK_URL + "?" + urlencode({
+        "indexCode": BENCHMARK, "startDate": start.strftime("%Y%m%d"), "endDate": end.strftime("%Y%m%d"),
+    })
+
+    # Some publisher responses omit the intermediate CA. Root and hostname trust still apply.
+    context = ssl.create_default_context()
+    context.verify_flags &= ~getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
+    issuer_error = None
+    raw_files = {}
+    try:
+        issuer = fetch(SW_INTERMEDIATE_URL)
+        context.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(issuer))
+        raw_files["sw_intermediate.crt"] = issuer
+    except (OSError, ValueError) as error:
+        issuer_error = str(error)
+
+    def fetch_series(code: str) -> tuple[str, bytes, dict[str, float], int, str | None]:
+        if code != BENCHMARK and issuer_error:
+            return code, b"", {}, 0, "申万行情证书链准备失败。"
+        try:
+            raw = fetch(urls[code], None if code == BENCHMARK else context)
+            prices, duplicate_count = _normalize_closes(raw, code, calendar)
+            return code, raw, prices, duplicate_count, None
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            return code, b"", {}, 0, str(error)
+
+    closes = {}
+    coverage = {}
+    source_errors = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for code, raw, prices, duplicate_count, error in pool.map(fetch_series, (*codes, BENCHMARK)):
+            closes[code] = prices
+            coverage[code] = {"observed": len(prices), "expected": len(calendar), "duplicates": duplicate_count}
+            if error is not None:
+                source_errors[code] = error
+            else:
+                raw_files[f"{code}.json"] = raw
+
+    if BENCHMARK in source_errors:
+        raise ValueError(f"沪深 300 基准行情不可用。{source_errors[BENCHMARK]}")
+    if all(code in source_errors for code in codes):
+        raise ValueError("所选行业的行情均不可用。" + " ".join(source_errors.values()))
+
+    files = {**raw_files, "closes.json": json_bytes(closes)}
+    manifest = {
+        "request": request,
+        "calendar_sources": {year: CALENDAR_SOURCES[year] for year in range(start.year, end.year + 1)},
+        "quote_sources": urls,
+        "coverage": coverage,
+        "source_errors": source_errors,
+        "files": {file: sha256(body) for file, body in files.items()},
+    }
+    manifest_bytes = json_bytes(manifest)
+    folder = persist_artifacts(snapshots, prefix + sha256(manifest_bytes)[:20], {**files, "manifest.json": manifest_bytes})
+    return _read_snapshot(folder, prefix)

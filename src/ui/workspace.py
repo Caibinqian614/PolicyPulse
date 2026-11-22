@@ -11,6 +11,7 @@ from src.data.policy_store import DB_PATH, IMPORTED_POLICY_DB, PolicyStore
 from src.services.event_study_run import EXPORT_ROOT
 from src.services.research_workspace import load_case_analysis
 from src.ui.case_view import DEMO_CASE, NEW_CASE, render_imported_case, render_new_case
+from src.ui.imported_market_view import render_imported_market
 from src.ui.market_view import render_market
 from src.ui.policy_view import render_policy
 from src.ui.report_view import render_report
@@ -104,16 +105,20 @@ def render_workspace(
 
 
 def _render_imported_workspace(imported: ImportedCase, store_path: Path) -> None:
-    material, policy = st.tabs(["案例与资料", "政策识别与复核"])
+    material, policy, market = st.tabs(["案例与资料", "政策识别与复核", "市场反应"])
+    case = imported_policy_input(imported)
+    store = analysis = None
     with material:
         render_imported_case(imported)
     with policy:
-        case = imported_policy_input(imported)
         try:
             store = PolicyStore(store_path)
-            render_policy(store, case, load_case_analysis(store, case))
+            analysis = render_policy(store, case, load_case_analysis(store, case))
         except (OSError, sqlite3.Error, KeyError, ValueError):
             st.error("政策复核工作区暂时无法读取。请检查本地分析数据库。")
+    with market:
+        if store is not None:
+            render_imported_market(store, imported, case, analysis)
 
 
 def _render_demo_workspace(store_path: Path, output_root: Path) -> None:

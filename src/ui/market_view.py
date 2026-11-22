@@ -57,13 +57,13 @@ def render_market(
             st.info("当前行业与复核版本还没有运行结果。")
             return
         folder, result = saved
-        _render_result(folder, result)
+        render_market_result(folder, result)
         return folder, result
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         st.error(f"市场分析未能载入。{error}")
 
 
-def _render_result(folder: Path, result: dict) -> None:
+def render_market_result(folder: Path, result: dict) -> None:
     inputs = result["inputs"]
     summaries = {entry["index_code"]: entry for entry in result["industries"]}
     code = st.selectbox(

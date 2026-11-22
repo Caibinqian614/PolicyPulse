@@ -1,11 +1,11 @@
 """Run V0 M2 against the active M1 snapshot and retain versioned result files."""
 
-import tempfile
 from datetime import date, datetime
 from importlib.metadata import version
 from pathlib import Path
 
 from config.settings import APP_VERSION, DEMO_INDUSTRIES, ESTIMATION_WINDOW, EVENT_WINDOW, MARKET_BENCHMARK
+from src.data.artifacts import persist_artifacts
 from src.data.m1_snapshot import csv_bytes, json_bytes, sha256
 from src.data.market_snapshot import read_active_market_snapshot
 from src.market.event_study import (
@@ -76,19 +76,30 @@ def run_active_study(
             policy_analysis_id=reviewed_handoff["analysis_id"],
             policy_review_ids=reviewed_handoff["review_ids"],
         )
-    run_id = f"v0m2-{sha256(json_bytes(inputs))[:16]}"
+    return export_study(inputs, data.trading_dates, data.prices, INDUSTRIES, output_root, prefix="v0m2")
+
+
+def export_study(
+    inputs: dict, trading_dates: tuple[date, ...], prices: dict[str, dict[date, float]],
+    industry_names: dict[str, str], output_root: Path, *, prefix: str,
+) -> tuple[Path, dict]:
+    selected = inputs["industry_codes"]
+    benchmark_code = inputs["benchmark_code"]
+    event_date = date.fromisoformat(inputs["event_date"])
+    run_id = f"{prefix}-{sha256(json_bytes(inputs))[:16]}"
     summaries = []
     daily = []
     for code in selected:
         summary, daily_rows = run_industry_study(
-            data.trading_dates, event_date, data.prices[code], data.prices[benchmark_code]
+            trading_dates, event_date, prices.get(code, {}), prices[benchmark_code],
+            estimation_window=tuple(inputs["estimation_window"]), event_window=tuple(inputs["event_window"]),
         )
-        summaries.append({"index_code": code, "index_name": INDUSTRIES[code], **summary})
+        summaries.append({"index_code": code, "index_name": industry_names[code], **summary})
         for row in daily_rows:
             daily.append({
                 "run_id": run_id,
-                "snapshot_id": manifest["snapshot_id"],
-                "event_id": manifest["event_id"],
+                "snapshot_id": inputs["snapshot_id"],
+                "event_id": inputs["event_id"],
                 "index_code": code,
                 **row,
             })
@@ -109,27 +120,8 @@ def run_active_study(
         "industries": summaries,
         "daily_results_sha256": sha256(daily_csv),
     }
-    folder = _persist_run(output_root, run_id, {
+    folder = persist_artifacts(output_root, run_id, {
         "summary.json": json_bytes(result),
         "daily_results.csv": daily_csv,
     })
     return folder, result
-
-
-def _persist_run(root: Path, run_id: str, files: dict[str, bytes]) -> Path:
-    root.mkdir(parents=True, exist_ok=True)
-    target = root / run_id
-    with tempfile.TemporaryDirectory(prefix=".run-", dir=root) as stage:
-        bundle = Path(stage) / "bundle"
-        bundle.mkdir()
-        for name, body in files.items():
-            (bundle / name).write_bytes(body)
-        try:
-            bundle.rename(target)
-        except OSError:
-            if not target.is_dir():
-                raise
-    for name, expected in files.items():
-        if (target / name).read_bytes() != expected:
-            raise ValueError(f"已有运行 {run_id} 的 {name} 与重算输出不符。")
-    return target
