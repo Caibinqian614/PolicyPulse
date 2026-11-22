@@ -9,6 +9,7 @@ from uuid import uuid4
 
 
 DB_PATH = Path(__file__).resolve().parents[2] / "data" / "processed" / "v0_m3" / "policy.db"
+IMPORTED_POLICY_DB = DB_PATH.parents[1] / "v02_m7" / "policy.db"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS llm_runs (
     llm_run_id TEXT PRIMARY KEY,
@@ -109,14 +110,19 @@ class PolicyStore:
                  canonical_json(analysis), utc_now()),
             )
 
-    def read_analysis(self, analysis_id: str | None = None, *, snapshot_id: str | None = None) -> dict:
+    def read_analysis(
+        self, analysis_id: str | None = None, *, snapshot_id: str | None = None,
+        event_id: str | None = None, document_version: str | None = None,
+    ) -> dict:
         with self.connect() as connection:
             if analysis_id is None:
                 row = connection.execute(
                     "SELECT * FROM policy_analyses WHERE source = 'live' "
                     "AND (? IS NULL OR json_extract(payload_json, '$.snapshot_id') = ?) "
+                    "AND (? IS NULL OR json_extract(payload_json, '$.event_id') = ?) "
+                    "AND (? IS NULL OR json_extract(payload_json, '$.document_version') = ?) "
                     "ORDER BY rowid DESC LIMIT 1",
-                    (snapshot_id, snapshot_id),
+                    (snapshot_id, snapshot_id, event_id, event_id, document_version, document_version),
                 ).fetchone()
             else:
                 row = connection.execute(
@@ -124,17 +130,19 @@ class PolicyStore:
                 ).fetchone()
             if row is None:
                 raise AnalysisNotFound("找不到对应分析。查看本地演练时请指定其分析 ID。")
+            result = json.loads(row["payload_json"])
+            stage_ids = result.get("stage_ids", [row["extract_id"], row["map_id"]])
+            placeholders = ",".join("?" for _ in stage_ids)
             stages = connection.execute(
                 "SELECT llm_run_id, stage, metadata_json, created_at "
-                "FROM llm_runs WHERE llm_run_id IN (?, ?) ORDER BY rowid",
-                (row["extract_id"], row["map_id"]),
+                f"FROM llm_runs WHERE llm_run_id IN ({placeholders}) ORDER BY rowid",
+                stage_ids,
             ).fetchall()
             reviews = connection.execute(
                 "SELECT * FROM review_records WHERE analysis_id = ? ORDER BY review_id",
                 (row["analysis_id"],),
             ).fetchall()
 
-        result = json.loads(row["payload_json"])
         result["created_at"] = row["created_at"]
         result["stage_runs"] = [
             {"llm_run_id": stage["llm_run_id"], "stage": stage["stage"], "created_at": stage["created_at"],

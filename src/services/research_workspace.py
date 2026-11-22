@@ -17,10 +17,8 @@ from src.services.policy_analysis import analyze_policy, review_view, reviewed_i
 
 def load_case_analysis(store: PolicyStore, case: PolicyCase) -> dict | None:
     try:
-        analysis = store.read_analysis(snapshot_id=case.snapshot_id)
+        analysis = store.read_analysis(**case.version_filters)
     except AnalysisNotFound:
-        return None
-    if analysis["event_id"] != case.event_id:
         return None
     return review_view(analysis)
 
@@ -37,6 +35,8 @@ def run_reviewed_study(
     store: PolicyStore, case: PolicyCase, analysis_id: str, industry_codes: list[str],
     output_root: Path = EXPORT_ROOT,
 ) -> tuple[Path, dict]:
+    if case.snapshot_id is None:
+        raise ValueError("该入口用于 V0 体验示例的行情快照。")
     analysis = review_view(store.read_analysis(analysis_id))
     handoff = reviewed_industry_handoff(analysis, case, industry_codes)
     return run_active_study(handoff["industry_codes"], output_root, reviewed_handoff=handoff)

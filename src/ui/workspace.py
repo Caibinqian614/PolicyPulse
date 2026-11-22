@@ -4,10 +4,10 @@ from pathlib import Path
 import streamlit as st
 
 from config.settings import APP_NAME, APP_VERSION, CANDIDATE_EVENT_DATE, DEMO_CASE_TITLE
-from src.data.imported_cases import CASES_DB, list_imported_cases, load_imported_case
+from src.data.imported_cases import CASES_DB, ImportedCase, list_imported_cases, load_imported_case
 from src.data.m1_snapshot import load_active_snapshot, verify_snapshot
-from src.data.policy_case import PolicyCase, read_policy_case
-from src.data.policy_store import DB_PATH, PolicyStore
+from src.data.policy_case import PolicyCase, imported_policy_input, read_policy_case
+from src.data.policy_store import DB_PATH, IMPORTED_POLICY_DB, PolicyStore
 from src.services.event_study_run import EXPORT_ROOT
 from src.services.research_workspace import load_case_analysis
 from src.ui.case_view import DEMO_CASE, NEW_CASE, render_imported_case, render_new_case
@@ -57,6 +57,7 @@ def render_m1_snapshot(manifest: dict, case: PolicyCase) -> None:
 
 def render_workspace(
     store_path: Path = DB_PATH, output_root: Path = EXPORT_ROOT, cases_path: Path = CASES_DB,
+    imported_store_path: Path = IMPORTED_POLICY_DB,
 ) -> None:
     st.title(APP_NAME)
     st.caption(f"A 股政策事件研究 · {APP_VERSION}")
@@ -97,9 +98,22 @@ def render_workspace(
             st.error("已保存的案例暂时无法打开。")
         else:
             if case is not None:
-                render_imported_case(case)
+                _render_imported_workspace(case, imported_store_path)
             else:
                 st.info("当前案例已不可用，请在上方选择其他案例。")
+
+
+def _render_imported_workspace(imported: ImportedCase, store_path: Path) -> None:
+    material, policy = st.tabs(["案例与资料", "政策识别与复核"])
+    with material:
+        render_imported_case(imported)
+    with policy:
+        case = imported_policy_input(imported)
+        try:
+            store = PolicyStore(store_path)
+            render_policy(store, case, load_case_analysis(store, case))
+        except (OSError, sqlite3.Error, KeyError, ValueError):
+            st.error("政策复核工作区暂时无法读取。请检查本地分析数据库。")
 
 
 def _render_demo_workspace(store_path: Path, output_root: Path) -> None:
