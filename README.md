@@ -18,6 +18,8 @@ py -3.11 -m venv .venv
 
 运行 `.\.venv\Scripts\python.exe -m streamlit run app.py` 后访问 `http://127.0.0.1:8501`，可继续查看 M1 的原文和时间依据。
 
+安装依赖和启动网页时使用同一个 Python 环境。网页提示「PDF 解析依赖未安装」时，用启动网页的解释器执行 `-m pip install -r requirements.txt`，再用 `-c "import pymupdf; print(pymupdf.__version__)"` 核对。若使用本机已有的 `.venv-m6`，上述命令中的 `.venv` 均替换为 `.venv-m6`。
+
 ## M6 新建案例与导入政策材料
 
 1. 按「本地运行」安装依赖并启动网页。点击「新建分析」，粘贴 HTTPS 政府官网政策链接（`.gov.cn`），或上传有文字层的 PDF / DOCX 文件。网页正文链接和官方 PDF 直链均可导入。
@@ -77,13 +79,7 @@ python -m unittest discover -s tests -v
 
 ## M4 网页工作区
 
-安装 `requirements.txt` 后在项目目录运行：
-
-~~~powershell
-python -m streamlit run app.py
-~~~
-
-打开 `http://127.0.0.1:8501` 可使用单页工作区。
+按「本地运行」使用已安装项目依赖的 Python 环境启动网页，然后打开 `http://127.0.0.1:8501`。
 
 1. 在「案例与资料」核对发布日期、发布会时标、官方正文和三条行情序列。
 2. 在「政策识别与复核」查看当前快照的真实分析，或点击「运行政策识别」。已有匹配的模型结果可离线复用。在行业假设下展开段落证据，填写复核人和理由，选择确认、修改后确认或驳回。编辑可调整机制、方向、行业代码或引文，引文需通过原文校验。
