@@ -30,7 +30,7 @@ def render_policy(store: PolicyStore, case: PolicyCase, analysis: dict | None) -
         st.caption("运行识别会向已配置的模型发送本案正文。")
     if st.button("运行政策识别", key="m4_analyze", type="primary"):
         try:
-            with st.spinner("正在从政策原文提取事实并生成行业假设…"):
+            with st.spinner("正在从政策原文提取事实并生成行业假设…", show_time=True):
                 analysis = analyze_case(store, case)
         except (OSError, RuntimeError, ValueError, KeyError) as error:
             st.error(f"政策识别失败。{error}")

@@ -3,13 +3,16 @@ import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
+from src.data.imported_cases import ImportedCase
 from src.data.market_snapshot import MarketSnapshot
 from src.data.policy_case import PolicyCase
+from src.data.policy_import import PublicationClue, Segment
 from src.services.event_study_run import run_active_study
 from src.services.policy_analysis import review_view, reviewed_industry_handoff
 from src.services.research_workspace import find_reviewed_result, read_daily_rows, run_reviewed_study
+from src.ui.workspace import WORKSPACE_TABS, _render_imported_workspace
 
 
 class ReviewedWorkspaceTests(unittest.TestCase):
@@ -76,3 +79,26 @@ class ReviewedWorkspaceTests(unittest.TestCase):
             stream.write(b"\n")
         with self.assertRaisesRegex(ValueError, "校验值"):
             read_daily_rows(folder, result, "801780")
+
+    def test_workspace_tracks_selected_tab_and_renders_material_only_when_open(self):
+        imported = ImportedCase(
+            "case-test", "doc-test", "测试案例", "pdf", "测试.pdf", "", "",
+            (Segment("P001", "原始政策正文。", 1),), PublicationClue(), "", "", "unknown", "",
+        )
+        material, policy, market, reports = (MagicMock() for _ in WORKSPACE_TABS)
+        material.open = False
+        with (
+            patch("src.ui.workspace.st.tabs", return_value=(material, policy, market, reports)) as tabs,
+            patch("src.ui.workspace.render_imported_case") as render_material,
+            patch("src.ui.workspace.render_policy", return_value=None) as render_policy,
+            patch("src.ui.workspace.render_imported_market", return_value=None),
+            patch("src.ui.workspace.render_imported_reports"),
+        ):
+            _render_imported_workspace(imported, self.root / "policy.db")
+            tabs.assert_called_once_with(WORKSPACE_TABS, key="workspace_tab_case-test", on_change="rerun")
+            render_material.assert_not_called()
+            render_policy.assert_called_once()
+
+            material.open = True
+            _render_imported_workspace(imported, self.root / "policy.db")
+            render_material.assert_called_once_with(imported)

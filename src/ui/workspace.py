@@ -17,6 +17,9 @@ from src.ui.policy_view import render_policy
 from src.ui.report_view import render_imported_reports, render_report
 
 
+WORKSPACE_TABS = ("案例与资料", "政策识别与复核", "市场反应", "研究报告")
+
+
 def render_m1_snapshot(manifest: dict, case: PolicyCase) -> None:
     evidence = manifest["time_evidence"]
     st.caption(
@@ -116,11 +119,14 @@ def render_workspace(
 
 
 def _render_imported_workspace(imported: ImportedCase, store_path: Path) -> None:
-    material, policy, market, reports = st.tabs(["案例与资料", "政策识别与复核", "市场反应", "研究报告"])
+    material, policy, market, reports = st.tabs(
+        WORKSPACE_TABS, key=f"workspace_tab_{imported.case_id}", on_change="rerun",
+    )
     case = imported_policy_input(imported)
     store = analysis = None
-    with material:
-        render_imported_case(imported)
+    if material.open:
+        with material:
+            render_imported_case(imported)
     with policy:
         try:
             store = PolicyStore(store_path)
@@ -138,7 +144,7 @@ def _render_imported_workspace(imported: ImportedCase, store_path: Path) -> None
 
 def _render_demo_workspace(store_path: Path, output_root: Path) -> None:
     case_tab, policy, market, report = st.tabs(
-        ["案例与资料", "政策识别与复核", "市场反应", "研究报告"]
+        WORKSPACE_TABS, key=f"workspace_tab_{DEMO_CASE}", on_change="rerun",
     )
 
     case = manifest = None
@@ -154,7 +160,8 @@ def _render_demo_workspace(store_path: Path, output_root: Path) -> None:
         except (OSError, KeyError, ValueError) as error:
             st.error(f"M1 快照未通过校验。{error}")
         else:
-            render_m1_snapshot(manifest, case)
+            if case_tab.open:
+                render_m1_snapshot(manifest, case)
 
     analysis = store = None
     with policy:
