@@ -1,6 +1,6 @@
 """Build a report from the selected event-study run and its precise review inputs."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from math import isclose
 from pathlib import Path
@@ -12,6 +12,7 @@ from src.services.research_workspace import read_daily_rows
 
 
 TEMPLATE_VERSION = "v0-report-1"
+IMPORTED_TEMPLATE_VERSION = "m9-report-1"
 DIRECTIONS = {"positive": "正向", "negative": "负向", "mixed": "混合", "unclear": "不明确"}
 RELATIONSHIPS = {"direct": "直接", "indirect": "间接"}
 STATUS = {
@@ -41,9 +42,21 @@ class ResearchReport:
     sources: list[tuple[str, str]]
     model: str
     sample: bool
+    template_version: str = TEMPLATE_VERSION
+    pages: dict[str, int] = field(default_factory=dict)
+    source_note: str = ""
+    extra_metadata: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def descriptive(self) -> bool:
+        return self.inputs.get("analysis_mode") == "descriptive"
 
     @property
     def file_name(self) -> str:
+        if self.template_version == IMPORTED_TEMPLATE_VERSION:
+            left, right = self.inputs["event_window"]
+            window = f"m{abs(left)}_p{right}"
+            return f"{self.inputs['event_id']}_{self.run_id}_{window}_report.docx"
         prefix = "PolicyPulse_隔离验收样例" if self.sample else "PolicyPulse"
         return f"{prefix}_{self.inputs['event_date']}_{self.run_id}.docx"
 
@@ -51,7 +64,8 @@ class ResearchReport:
     def scope(self) -> str:
         benchmark = f"{MARKET_BENCHMARK[0]}（{self.inputs['benchmark_code']}）"
         start, end = self.event_window
-        return f"事件日 {self.inputs['event_date']}  ·  事件窗 {start} 至 {end}  ·  市场基准 {benchmark}"
+        date_label = "参考交易日" if self.descriptive else "事件日"
+        return f"{date_label} {self.inputs['event_date']}  ·  事件窗 {start} 至 {end}  ·  市场基准 {benchmark}"
 
     @property
     def overview(self) -> str:
@@ -74,8 +88,28 @@ def format_coefficient(value: float | None) -> str:
     return "—" if value is None else f"{value:.6f}"
 
 
-def evidence_tags(fact: dict) -> str:
-    return "、".join(dict.fromkeys(entry["paragraph_id"] for entry in fact["evidence"]))
+def evidence_tags(fact: dict, pages: dict[str, int] | None = None) -> str:
+    ids = dict.fromkeys(entry["paragraph_id"] for entry in fact["evidence"])
+    pages = pages or {}
+    return "、".join(f"{pid}（第 {pages[pid]} 页）" if pid in pages else pid for pid in ids)
+
+
+def _direction_comparison(row: dict, hypotheses: list[dict], inputs: dict) -> str:
+    if inputs["analysis_mode"] == "descriptive":
+        return "方向无法直接比较（描述性观察）"
+    if row["status"] != "complete" or row["car"] is None:
+        return "方向无法直接比较（行情或有效观测不足）"
+    directions = {item["direction"] for item in hypotheses if item["industry_code"] == row["index_code"]}
+    if "mixed" in directions or {"positive", "negative"} <= directions:
+        return "方向无法直接比较（复核假设为混合方向）"
+    if directions not in ({"positive"}, {"negative"}):
+        return "方向无法直接比较（复核假设方向不明确）"
+    if abs(row["car"]) <= inputs["car_epsilon"]:
+        return "方向无法直接比较（CAR 接近零）"
+    observed = "positive" if row["car"] > 0 else "negative"
+    expected = next(iter(directions))
+    label = "一致" if observed == expected else "不一致"
+    return f"{label}（假设{DIRECTIONS[expected]}，观察{DIRECTIONS[observed]}）"
 
 
 def build_research_report(
@@ -99,16 +133,35 @@ def build_research_report(
         or any(inputs.get(key) != value for key, value in expected.items())
     ):
         raise ValueError("报告需要与当前快照、行业复核及运行清单一致。")
+    sources = [
+        ("中国证监会政策实录", case.source_url),
+        ("发布会时间依据", manifest["time_evidence"]["schedule_url"]),
+        ("上海证券交易所交易日历依据", manifest["calendar_source"]),
+    ]
+    index_sources = {row["index_code"]: row for row in manifest["series"]}
+    for code in (*handoff["industry_codes"], inputs["benchmark_code"]):
+        meta = index_sources[code]
+        url = manifest["sources"][f"{code}.json"]["url"]
+        sources.append((f"{meta['provider']} · {meta['index_name']}（{code}）", url))
+    return assemble_report(case, analysis, folder, result, sources, sample=sample)
+
+
+def assemble_report(
+    case: PolicyCase, analysis: dict, folder: Path, result: dict, sources: list[tuple[str, str]],
+    *, sample: bool = False, template_version: str = TEMPLATE_VERSION, source_note: str = "",
+    extra_metadata: tuple[tuple[str, str], ...] = (),
+) -> ResearchReport:
+    inputs = result["inputs"]
     if result["status"] not in {"complete", "partial"}:
         raise ValueError("至少一个行业具有完整的市场结果后才能生成报告。")
 
     summaries = {row["index_code"]: row for row in result["industries"]}
-    if set(summaries) != set(handoff["industry_codes"]) or len(summaries) != len(result["industries"]):
+    if set(summaries) != set(inputs["industry_codes"]) or len(summaries) != len(result["industries"]):
         raise ValueError("运行清单中的行业汇总与所选行业不一致。")
     daily_rows = []
     outcomes = []
     window = None
-    for code in handoff["industry_codes"]:
+    for code in inputs["industry_codes"]:
         daily = read_daily_rows(folder, result, code)
         summary = summaries[code]
         final_car = daily[-1]["car"]
@@ -143,26 +196,21 @@ def build_research_report(
             "reviewer": decisions[item["review_id"]]["reviewer"],
             "review_status": item["review_status"],
         }
-        for item in analysis["hypotheses"] if item["review_id"] in handoff["review_ids"]
+        for item in analysis["hypotheses"] if item["review_id"] in inputs["policy_review_ids"]
     ]
-    sources = [
-        ("中国证监会政策实录", case.source_url),
-        ("发布会时间依据", manifest["time_evidence"]["schedule_url"]),
-        ("上海证券交易所交易日历依据", manifest["calendar_source"]),
-    ]
-    index_sources = {row["index_code"]: row for row in manifest["series"]}
-    for code in (*handoff["industry_codes"], inputs["benchmark_code"]):
-        meta = index_sources[code]
-        url = manifest["sources"][f"{code}.json"]["url"]
-        sources.append((f"{meta['provider']} · {meta['index_name']}（{code}）", url))
     stage = analysis["stage_runs"][-1]
     model = stage.get("returned_model") or stage.get("requested_model") or "未记录"
+
+    if template_version == IMPORTED_TEMPLATE_VERSION:
+        for row in outcomes:
+            row["direction_comparison"] = _direction_comparison(row, hypotheses, inputs)
 
     return ResearchReport(
         title=case.title, run_id=result["run_id"], inputs=inputs, event_window=window,
         generated_at=datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="seconds"),
         policy_tools=analysis["extraction"]["policy_tools"], hypotheses=hypotheses,
         outcomes=outcomes, daily_rows=daily_rows, sources=sources, model=model, sample=sample,
+        template_version=template_version, pages=case.pages, source_note=source_note, extra_metadata=extra_metadata,
     )
 
 
@@ -170,13 +218,18 @@ def report_metadata(report: ResearchReport) -> list[tuple[str, str]]:
     inputs = report.inputs
     return [
         ("案例", inputs["event_id"]),
-        ("事件时点", inputs["event_reference_at"]),
+        (
+            ("公开时点" if inputs["event_reference_at"] else "公开日期")
+            if report.template_version == IMPORTED_TEMPLATE_VERSION else "事件时点",
+            inputs["event_reference_at"] or inputs.get("published_date", "待确认"),
+        ),
         ("申万分类", INDUSTRY_TAXONOMY),
         ("模型", report.model),
         ("政策分析", inputs["policy_analysis_id"]),
         ("人工复核", "、".join(map(str, inputs["policy_review_ids"]))),
         ("行情快照", inputs["snapshot_id"]),
         ("量化运行", report.run_id),
-        ("版本", f"PolicyPulse {APP_VERSION} · {TEMPLATE_VERSION} · {inputs['algorithm_version']}"),
+        ("版本", f"PolicyPulse {APP_VERSION} · {report.template_version} · {inputs['algorithm_version']}"),
+        *report.extra_metadata,
         ("生成时间", report.generated_at),
     ]

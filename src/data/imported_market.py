@@ -1,6 +1,7 @@
 """Archive official historical closes and the exchange sessions used for M8."""
 
 import json
+import re
 import ssl
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time
@@ -77,6 +78,13 @@ def _read_snapshot(folder: Path, prefix: str) -> MarketSnapshot:
         tuple(date.fromisoformat(item) for item in snapshot["request"]["sessions"]),
         {code: {date.fromisoformat(day): price for day, price in rows.items()} for code, rows in prices.items()},
     )
+
+
+def read_archived_market(snapshot_id: str, root: Path = MARKET_ROOT) -> MarketSnapshot:
+    if not re.fullmatch(r"m8-snapshot-[0-9a-f]{20}-[0-9a-f]{20}", snapshot_id):
+        raise ValueError("行情快照 ID 无效。")
+    folder = root / "snapshots" / snapshot_id
+    return _read_snapshot(folder, snapshot_id.rsplit("-", 1)[0] + "-")
 
 
 def load_or_fetch_market(

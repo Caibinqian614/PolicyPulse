@@ -2,7 +2,7 @@ from datetime import date
 
 
 APP_NAME = "PolicyPulse"
-APP_VERSION = "0.2.0.dev8"
+APP_VERSION = "0.2.0.dev9"
 
 DEMO_CASE_TITLE = "金融支持经济高质量发展新闻发布会"
 CANDIDATE_EVENT_DATE = date(2024, 9, 24)

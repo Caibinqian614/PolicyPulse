@@ -12,6 +12,7 @@ from src.data.policy_import import PublicationClue, Segment, import_file, import
 
 NEW_CASE = "new"
 DEMO_CASE = "demo"
+CASE_LIBRARY = "library"
 
 
 def _source(name: str, url: str) -> None:
@@ -35,6 +36,26 @@ def _preview(segments: tuple[Segment, ...]) -> None:
             for segment in segments
         ]
         st.code("\n\n".join(blocks), language=None, wrap_lines=True, height=330)
+
+
+def render_case_library(cases: list[tuple[str, str]]) -> None:
+    st.header("案例列表")
+    if not cases:
+        st.info("保存政策材料后，案例会出现在这里。")
+        return
+    keyword = st.text_input("搜索案例", placeholder="输入政策标题或案例 ID").strip().casefold()
+    visible = [(case_id,title) for case_id,title in cases if keyword in title.casefold() or keyword in case_id]
+    if not visible:
+        st.info("没有匹配的案例。")
+    for case_id, title in visible:
+        label, action = st.columns([5,1], vertical_alignment="center")
+        with label:
+            st.text(title)
+            st.caption(case_id)
+        with action:
+            if st.button("打开案例", key=f"m9_open_{case_id}"):
+                st.session_state["m6_next_case"] = case_id
+                st.rerun()
 
 
 def render_new_case(store_path: Path) -> None:

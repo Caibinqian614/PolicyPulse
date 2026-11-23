@@ -63,13 +63,13 @@ def render_market(
         st.error(f"市场分析未能载入。{error}")
 
 
-def render_market_result(folder: Path, result: dict) -> None:
+def render_market_result(folder: Path, result: dict, *, widget_key: str = "m4") -> None:
     inputs = result["inputs"]
     summaries = {entry["index_code"]: entry for entry in result["industries"]}
     code = st.selectbox(
         "查看行业", list(summaries),
         format_func=lambda code: f"{summaries[code]['index_name']} {code}",
-        key=f"m4_view_industry_{result['run_id']}",
+        key=f"{widget_key}_view_industry_{result['run_id']}",
     )
     summary = summaries[code]
     daily = read_daily_rows(folder, result, code)
@@ -92,14 +92,14 @@ def render_market_result(folder: Path, result: dict) -> None:
     metrics[2].metric("窗口 CAR", _percent(summary["car"]))
 
     st.subheader("累计实际收益")
-    st.plotly_chart(_returns_chart(daily, summary["index_name"]), key=f"m4_returns_{code}")
+    st.plotly_chart(_returns_chart(daily, summary["index_name"]), key=f"{widget_key}_returns_{code}")
     left, right = st.columns(2)
     with left:
         st.subheader("每日异常收益（AR）")
-        st.plotly_chart(_ar_chart(daily), key=f"m4_ar_{code}")
+        st.plotly_chart(_ar_chart(daily), key=f"{widget_key}_ar_{code}")
     with right:
         st.subheader("累计异常收益（CAR）")
-        st.plotly_chart(_car_chart(daily), key=f"m4_car_{code}")
+        st.plotly_chart(_car_chart(daily), key=f"{widget_key}_car_{code}")
 
     with st.expander("逐日结果与回归参数"):
         alpha, beta, r2 = (summary[name] for name in ("alpha", "beta", "r_squared"))

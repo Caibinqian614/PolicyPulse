@@ -10,11 +10,11 @@ from src.data.policy_case import PolicyCase, imported_policy_input, read_policy_
 from src.data.policy_store import DB_PATH, IMPORTED_POLICY_DB, PolicyStore
 from src.services.event_study_run import EXPORT_ROOT
 from src.services.research_workspace import load_case_analysis
-from src.ui.case_view import DEMO_CASE, NEW_CASE, render_imported_case, render_new_case
+from src.ui.case_view import CASE_LIBRARY, DEMO_CASE, NEW_CASE, render_case_library, render_imported_case, render_new_case
 from src.ui.imported_market_view import render_imported_market
 from src.ui.market_view import render_market
 from src.ui.policy_view import render_policy
-from src.ui.report_view import render_report
+from src.ui.report_view import render_imported_reports, render_report
 
 
 def render_m1_snapshot(manifest: dict, case: PolicyCase) -> None:
@@ -63,14 +63,21 @@ def render_workspace(
     st.title(APP_NAME)
     st.caption(f"A 股政策事件研究 · {APP_VERSION}")
 
-    labels = {DEMO_CASE: "体验示例 · 2024-09-24 金融政策发布会", NEW_CASE: "新建分析"}
+    labels = {
+        DEMO_CASE: "体验示例 · 2024-09-24 金融政策发布会", CASE_LIBRARY: "案例列表", NEW_CASE: "新建分析",
+    }
+    cases = []
     try:
-        labels.update(list_imported_cases(cases_path))
+        cases = list_imported_cases(cases_path)
+        labels.update(cases)
     except (OSError, sqlite3.Error):
         st.error("暂时无法读取已保存案例，请检查案例数据库。")
 
     next_case = st.session_state.pop("m6_next_case", None)
-    left, right = st.columns([4, 1], vertical_alignment="bottom")
+    left, library, right = st.columns([5, 1, 1], vertical_alignment="bottom")
+    with library:
+        if st.button("案例列表", key="m9_case_library"):
+            next_case = CASE_LIBRARY
     with right:
         if st.button("新建分析", key="m6_start"):
             next_case = NEW_CASE
@@ -85,11 +92,15 @@ def render_workspace(
         selected = st.selectbox("当前案例", list(labels), format_func=labels.__getitem__, key="m6_active_case")
     if st.query_params.get("case") != selected:
         st.query_params["case"] = selected
+        if "run" in st.query_params:
+            del st.query_params["run"]
     if notice := st.session_state.pop("m6_notice", None):
         st.success(notice)
 
     if selected == NEW_CASE:
         render_new_case(cases_path)
+    elif selected == CASE_LIBRARY:
+        render_case_library(cases)
     elif selected == DEMO_CASE:
         _render_demo_workspace(store_path, output_root)
     else:
@@ -105,7 +116,7 @@ def render_workspace(
 
 
 def _render_imported_workspace(imported: ImportedCase, store_path: Path) -> None:
-    material, policy, market = st.tabs(["案例与资料", "政策识别与复核", "市场反应"])
+    material, policy, market, reports = st.tabs(["案例与资料", "政策识别与复核", "市场反应", "研究报告"])
     case = imported_policy_input(imported)
     store = analysis = None
     with material:
@@ -116,9 +127,13 @@ def _render_imported_workspace(imported: ImportedCase, store_path: Path) -> None
             analysis = render_policy(store, case, load_case_analysis(store, case))
         except (OSError, sqlite3.Error, KeyError, ValueError):
             st.error("政策复核工作区暂时无法读取。请检查本地分析数据库。")
+    saved = None
     with market:
         if store is not None:
-            render_imported_market(store, imported, case, analysis)
+            saved = render_imported_market(store, imported, case, analysis)
+    with reports:
+        if store is not None:
+            render_imported_reports(imported, case, store, saved)
 
 
 def _render_demo_workspace(store_path: Path, output_root: Path) -> None:

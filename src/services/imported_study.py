@@ -1,6 +1,7 @@
 """Run and restore event studies for reviewed imported cases."""
 
 import json
+import re
 import sqlite3
 from contextlib import closing
 from datetime import date
@@ -40,12 +41,21 @@ def _event_view(row: tuple) -> dict:
     return {**json.loads(row[1]), "event_revision": row[0], "recorded_at": row[2]}
 
 
-def load_market_event(case: PolicyCase, root: Path = MARKET_ROOT) -> dict | None:
+def load_market_event(
+    case: PolicyCase, root: Path = MARKET_ROOT, *, revision: int | None = None,
+) -> dict | None:
     path = root / "market_events.db"
     if not path.is_file():
         return None
     with closing(sqlite3.connect(path)) as db:
-        row = db.execute(_EVENT_CURRENT, (case.event_id, case.doc_id)).fetchone()
+        if revision is None:
+            row = db.execute(_EVENT_CURRENT, (case.event_id, case.doc_id)).fetchone()
+        else:
+            row = db.execute(
+                "SELECT revision, payload, recorded_at FROM market_event_revisions "
+                "WHERE case_id=? AND document_id=? AND revision=?",
+                (case.event_id, case.doc_id, revision),
+            ).fetchone()
     return _event_view(row) if row else None
 
 
@@ -131,19 +141,57 @@ def run_imported_study(
     return export_study(inputs, snapshot.trading_dates, snapshot.prices, IMPORTED_INDUSTRIES, output, prefix="m8")
 
 
+def _read_run(folder: Path) -> dict:
+    result = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
+    stored_id = f"m8-{sha256(json_bytes(result['inputs']))[:16]}"
+    if stored_id != folder.name or stored_id != result["run_id"]:
+        raise ValueError("量化运行清单校验失败。")
+    return result
+
+
+def _run_folders(output: Path) -> list[Path]:
+    return sorted(output.glob("m8-*"), key=lambda item: item.stat().st_mtime_ns, reverse=True)
+
+
+def _belongs_to_case(result: dict, case: PolicyCase) -> bool:
+    inputs = result["inputs"]
+    return inputs.get("industry_selection") == "reviewed_imported_policy" and all(
+        inputs.get(key) == value for key, value in case.version_filters.items()
+    )
+
+
+def list_imported_runs(case: PolicyCase, output: Path = IMPORTED_EXPORT_ROOT) -> list[dict]:
+    runs = []
+    for folder in _run_folders(output):
+        try:
+            result = _read_run(folder)
+            if _belongs_to_case(result, case):
+                runs.append(result)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return runs
+
+
+def load_imported_run(
+    case: PolicyCase, run_id: str, output: Path = IMPORTED_EXPORT_ROOT,
+) -> tuple[Path, dict]:
+    if not re.fullmatch(r"m8-[0-9a-f]{16}", run_id):
+        raise ValueError("量化运行 ID 无效。")
+    folder = output / run_id
+    result = _read_run(folder)
+    if not _belongs_to_case(result, case):
+        raise ValueError("该运行需要对应原案例和政策材料。")
+    return folder, result
+
+
 def find_imported_run(
     handoff: dict, event: dict, reference: str, window: tuple[int, int], output: Path = IMPORTED_EXPORT_ROOT,
 ) -> tuple[Path, dict] | None:
     fields = _selection(handoff, event, reference, window)
-    folders = sorted(output.glob("m8-*"), key=lambda item: item.stat().st_mtime_ns, reverse=True)
-    for folder in folders:
+    for folder in _run_folders(output):
         try:
-            result = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
-            inputs = result["inputs"]
-            stored_id = f"m8-{sha256(json_bytes(inputs))[:16]}"
-            if stored_id != folder.name or stored_id != result["run_id"]:
-                continue
-            if all(inputs.get(key) == value for key, value in fields.items()):
+            result = _read_run(folder)
+            if all(result["inputs"].get(key) == value for key, value in fields.items()):
                 return folder, result
         except (OSError, ValueError, KeyError, TypeError):
             continue
