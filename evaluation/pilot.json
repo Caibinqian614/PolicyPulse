@@ -1,0 +1,53 @@
+{
+  "version": "m10-pilot-v1",
+  "samples": [
+    {
+      "event_id": "CN-FIN-20240924",
+      "doc_id": "CN-FIN-20240924-CSRC",
+      "snapshot_id": "v0m1-43e3365dac51c3f3",
+      "analysis_id": "v0m3-a0362ce59e188f57",
+      "split": "pilot",
+      "event_type": "monetary_policy",
+      "type_paragraph_id": "P018",
+      "tools": [
+        {"label": "降准", "paragraph_id": "P019", "aliases": [["降准"], ["下调", "存款准备金率"]]},
+        {"label": "降低政策利率", "paragraph_id": "P019", "aliases": [["降低", "政策利率"], ["逆回购", "下调"], ["逆回购", "降低"]]},
+        {"label": "降低存量房贷利率", "paragraph_id": "P020", "aliases": [["存量房贷利率", "降"]]},
+        {"label": "统一房贷最低首付比例", "paragraph_id": "P020", "aliases": [["首付比例", "统一"], ["首付比例", "15%"]]},
+        {"label": "证券基金保险互换便利", "paragraph_id": "P021", "aliases": [["互换便利"]]},
+        {"label": "股票回购增持再贷款", "paragraph_id": "P021", "aliases": [["回购", "再贷款"]]}
+      ],
+      "targets": [
+        {"label": "商业银行", "paragraph_id": "P020", "aliases": [["商业银行"], ["银行业"]]},
+        {"label": "存量住房借款人", "paragraph_id": "P020", "aliases": [["存量", "房贷"], ["存量", "按揭"]]},
+        {"label": "证券基金保险机构", "paragraph_id": "P021", "aliases": [["证券", "基金", "保险"]]},
+        {"label": "上市公司和主要股东", "paragraph_id": "P021", "aliases": [["上市公司", "股东"]]}
+      ],
+      "industries": {"801780": "P020", "801790": "P021"}
+    },
+    {
+      "event_id": "case-8aab099309206d3b2cca981e",
+      "doc_id": "doc-b5c57503752c004d66c5156d",
+      "snapshot_id": null,
+      "analysis_id": "m7-11dc9ea2cf28e2d1",
+      "split": "pilot",
+      "event_type": "consumption_support",
+      "type_paragraph_id": "P004",
+      "tools": [
+        {"label": "超长期特别国债支持设备更新", "paragraph_id": "P006", "aliases": [["超长期特别国债", "设备更新"]]},
+        {"label": "设备更新贷款贴息", "paragraph_id": "P007", "aliases": [["设备更新", "贴息"]]},
+        {"label": "乘用车报废更新扩围", "paragraph_id": "P014", "aliases": [["国四", "报废"], ["扩大", "汽车报废"], ["报废更新", "扩围"]]},
+        {"label": "汽车置换更新补贴", "paragraph_id": "P015", "aliases": [["车", "置换", "补贴"]]},
+        {"label": "家电以旧换新补贴", "paragraph_id": "P016", "aliases": [["家电", "补贴"]]},
+        {"label": "数码产品购新补贴", "paragraph_id": "P017", "aliases": [["数码", "补贴"], ["手机", "补贴"]]}
+      ],
+      "targets": [
+        {"label": "设备更新经营主体", "paragraph_id": "P007", "aliases": [["企业", "设备"], ["经营主体", "设备"], ["经营主体", "贷款"]]},
+        {"label": "购换乘用车消费者", "paragraph_id": "P015", "aliases": [["消费者", "乘用车"], ["消费者", "汽车"]]},
+        {"label": "购买家电消费者", "paragraph_id": "P016", "aliases": [["消费者", "家电"]]},
+        {"label": "购买手机等数码产品的消费者", "paragraph_id": "P017", "aliases": [["消费者", "数码"], ["消费者", "手机"]]}
+      ],
+      "industries": {"801780": "P007", "801080": "P017", "801730": "P011", "801880": "P015", "801890": "P010", "801110": "P016"}
+    }
+  ]
+}

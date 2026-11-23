@@ -145,7 +145,7 @@ def build_snapshot(raw: dict[str, bytes], urls: dict[str, str]) -> tuple[dict, d
     return manifest, files
 
 
-def _read_snapshot(root: Path, snapshot_id: str) -> tuple[Path, dict]:
+def read_snapshot(root: Path, snapshot_id: str) -> tuple[Path, dict]:
     if not re.fullmatch(r"v0m1-[0-9a-f]{16}", snapshot_id):
         raise ValueError("无效的 M1 快照 ID。")
     folder = root / snapshot_id
@@ -161,7 +161,7 @@ def _read_snapshot(root: Path, snapshot_id: str) -> tuple[Path, dict]:
 
 def load_active_snapshot(root: Path = DATA_ROOT) -> tuple[Path, dict]:
     pointer = json.loads((root / "latest.json").read_text(encoding="utf-8"))
-    return _read_snapshot(root, pointer["snapshot_id"])
+    return read_snapshot(root, pointer["snapshot_id"])
 
 
 def verify_snapshot(folder: Path, manifest: dict) -> None:
@@ -194,7 +194,7 @@ def prepare_snapshot(root: Path = DATA_ROOT) -> tuple[Path, dict]:
         except OSError:
             if not target.is_dir():
                 raise
-        folder, manifest = _read_snapshot(root, snapshot_id)
+        folder, manifest = read_snapshot(root, snapshot_id)
         verify_snapshot(folder, manifest)
         pointer = stage / "latest.json"
         pointer.write_bytes(json_bytes({"snapshot_id": snapshot_id}))

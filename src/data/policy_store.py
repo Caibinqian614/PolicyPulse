@@ -59,15 +59,20 @@ class AnalysisNotFound(ValueError):
 
 
 class PolicyStore:
-    def __init__(self, path: Path = DB_PATH):
-        path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, path: Path = DB_PATH, *, read_only: bool = False):
         self.path = path
-        with self.connect() as connection:
-            connection.executescript(SCHEMA)
+        self.read_only = read_only
+        if not read_only:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with self.connect() as connection:
+                connection.executescript(SCHEMA)
 
     @contextmanager
     def connect(self):
-        connection = sqlite3.connect(self.path)
+        connection = (
+            sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
+            if self.read_only else sqlite3.connect(self.path)
+        )
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         try:
