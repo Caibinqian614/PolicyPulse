@@ -1,10 +1,13 @@
 """Extract stable paragraphs and publication clues from policy materials."""
 
-from dataclasses import dataclass
+from collections.abc import Collection
+from contextlib import ExitStack
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from io import BytesIO
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
+from tempfile import TemporaryDirectory
 from unicodedata import normalize
 from urllib.parse import urlsplit
 from zipfile import BadZipFile, ZipFile
@@ -15,12 +18,14 @@ from docx.opc.exceptions import PackageNotFoundError
 from docx.text.paragraph import Paragraph
 from lxml.etree import XMLSyntaxError
 
+from src.data.pdf_ocr import MAX_RASTER_BYTES, MAX_RASTER_SIDE, read_ocr_paragraphs
 from src.data.policy_download import MAX_DOCUMENT_BYTES, download_policy
 
 
 BEIJING = timezone(timedelta(hours=8))
 MAX_TEXT_CHARS = 250_000
 MAX_PDF_PAGES = 150
+OCR_WORK_ROOT = Path(__file__).resolve().parents[2] / "data" / "processed"
 PUBLISHED_LABEL = re.compile(r"(?:首次公开|公开|发布|公布)(?:日期|时间|于)[：:\s]*")
 DATE_PATTERN = re.compile(
     r"([12]\d{3})[-/.年]\s*(\d{1,2})[-/.月]\s*(\d{1,2})(?:日)?"
@@ -33,6 +38,7 @@ class Segment:
     paragraph_id: str
     text: str
     page_no: int | None = None
+    from_ocr: bool = False
 
 
 @dataclass(frozen=True)
@@ -52,20 +58,21 @@ class PolicyDraft:
     raw: bytes
     segments: tuple[Segment, ...]
     clue: PublicationClue
+    unreadable_pages: tuple[int, ...] = ()
 
 
 def _clean(text: str) -> str:
     return " ".join(normalize("NFC", text).split())
 
 
-def _segments(blocks) -> tuple[Segment, ...]:
+def _segments(blocks, ocr_pages: Collection[int] = ()) -> tuple[Segment, ...]:
     clean_blocks = [(_clean(text), page) for text, page in blocks]
     segments = tuple(
-        Segment(f"P{i:03d}", text, page)
+        Segment(f"P{i:03d}", text, page, from_ocr=page in ocr_pages)
         for i, (text, page) in enumerate(((t, p) for t, p in clean_blocks if t), start=1)
     )
     if not segments:
-        raise ValueError("未提取到正文。扫描版 PDF 请换用带文字层的版本。")
+        raise ValueError("未提取到正文。请确认材料包含清晰可读的文字。")
     if sum(len(item.text) for item in segments) > MAX_TEXT_CHARS:
         raise ValueError("正文超过 25 万字符，请选用一份独立的政策材料。")
     return segments
@@ -101,24 +108,54 @@ def _text_clue(segments: tuple[Segment, ...]) -> PublicationClue:
     return PublicationClue()
 
 
-def _pdf_segments(raw: bytes) -> tuple[Segment, ...]:
+def _pdf_segments(raw: bytes) -> tuple[tuple[Segment, ...], tuple[int, ...]]:
     try:
         import pymupdf
     except ImportError as error:
         raise ValueError("PDF 解析依赖未安装，请按 README 安装项目依赖。") from error
 
     try:
-        with pymupdf.open(stream=raw, filetype="pdf") as doc:
+        with pymupdf.open(stream=raw, filetype="pdf") as doc, ExitStack() as temporary:
             if doc.needs_pass:
                 raise ValueError("请上传已解除密码保护的 PDF。")
             if len(doc) > MAX_PDF_PAGES:
                 raise ValueError("PDF 最多支持 150 页，请选取政策正文。")
-            return _segments(
-                (block[4], page.number + 1)
-                for page in doc for block in page.get_text("blocks", sort=True) if block[6] == 0
-            )
+            pages: dict[int, list[str]] = {}
+            raster_pages = []
+            image_directory = None
+            raster_bytes = 0
+            for page in doc:
+                number = page.number + 1
+                native = [block[4] for block in page.get_text("blocks", sort=True)
+                          if block[6] == 0 and block[4].strip()]
+                if native:
+                    pages[number] = native
+                    continue
+                scale = min(3.7, MAX_RASTER_SIDE / max(page.rect.width, page.rect.height, 1))
+                image = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY)
+                if image.is_unicolor:
+                    continue
+                png = image.tobytes("png")
+                raster_bytes += len(png)
+                if raster_bytes > MAX_RASTER_BYTES:
+                    raise ValueError("待识别的页面过多或过大，请将 PDF 分段上传。")
+                if image_directory is None:
+                    OCR_WORK_ROOT.mkdir(parents=True, exist_ok=True)
+                    image_directory = Path(temporary.enter_context(
+                        TemporaryDirectory(prefix=".policypulse-ocr-", dir=OCR_WORK_ROOT),
+                    ))
+                (image_directory / f"{number:03d}.png").write_bytes(png)
+                raster_pages.append(number)
+
+            recognized = read_ocr_paragraphs(image_directory, raster_pages) if image_directory is not None else {}
+            pages.update(recognized)
+            blocks = ((text, number) for number in sorted(pages) for text in pages[number])
+            unreadable = tuple(number for number in raster_pages if not any(t.strip() for t in recognized[number]))
+            return _segments(blocks, recognized), unreadable
     except (pymupdf.FileDataError, RuntimeError) as error:
         raise ValueError("无法读取 PDF 文件，请核对文件是否完整。") from error
+    except OSError as error:
+        raise ValueError("无法写入本机文字识别的临时目录，请检查项目数据目录权限。") from error
 
 
 def _word_segments(raw: bytes) -> tuple[tuple[Segment, ...], str]:
@@ -144,8 +181,9 @@ def import_file(name: str, raw: bytes) -> PolicyDraft:
     if not raw or len(raw) > MAX_DOCUMENT_BYTES:
         raise ValueError("请选择有效文件，单份政策材料大小上限为 10 MiB。")
     suffix = PurePosixPath(name).suffix.lower()
+    unreadable_pages = ()
     if suffix == ".pdf" and raw.startswith(b"%PDF-"):
-        segments = _pdf_segments(raw)
+        segments, unreadable_pages = _pdf_segments(raw)
         title = PurePosixPath(name).stem
         kind = "pdf"
     elif suffix == ".docx" and raw.startswith(b"PK\x03\x04"):
@@ -154,7 +192,7 @@ def import_file(name: str, raw: bytes) -> PolicyDraft:
         kind = "docx"
     else:
         raise ValueError("请选择有效的 PDF 或 DOCX 文件。")
-    return PolicyDraft(title[:240], kind, name, "", "", raw, segments, _text_clue(segments))
+    return PolicyDraft(title[:240], kind, name, "", "", raw, segments, _text_clue(segments), unreadable_pages)
 
 
 def _html_draft(value: str, final_url: str, media: str, raw: bytes) -> PolicyDraft:
@@ -200,10 +238,7 @@ def import_link(value: str) -> PolicyDraft:
     final_url, media, raw = download_policy(value)
     if raw.startswith(b"%PDF-"):
         draft = import_file(PurePosixPath(urlsplit(final_url).path).stem + ".pdf", raw)
-        return PolicyDraft(
-            draft.title, draft.source_kind, draft.source_name, value.strip(), final_url,
-            draft.raw, draft.segments, draft.clue,
-        )
+        return replace(draft, source_url=value.strip(), final_url=final_url)
     if media.split(";", 1)[0].strip().lower() not in {"text/html", "application/xhtml+xml"}:
         raise ValueError("政策链接需指向可读取的网页正文或 PDF。")
     return _html_draft(value, final_url, media, raw)

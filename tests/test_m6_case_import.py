@@ -12,6 +12,7 @@ import pymupdf
 
 from src.data.imported_cases import list_imported_cases, load_imported_case, save_imported_case
 from src.data.policy_download import download_policy
+from src.data.pdf_ocr import read_ocr_paragraphs
 from src.data.policy_import import import_file, import_link
 
 
@@ -48,10 +49,46 @@ class PolicyImportTests(unittest.TestCase):
             doc.new_page().insert_text((70, 50), "The second page contains another paragraph.")
             result = import_file("policy.pdf", doc.tobytes())
         self.assertEqual([(s.paragraph_id, s.page_no) for s in result.segments], [("P001", 1), ("P002", 2)])
+        self.assertFalse(any(s.from_ocr for s in result.segments))
         with pymupdf.open() as scan:
             scan.new_page()
-            with self.assertRaisesRegex(ValueError, "未提取到正文"):
-                import_file("scan.pdf", scan.tobytes())
+            with patch("src.data.policy_import.read_ocr_paragraphs") as ocr:
+                with self.assertRaisesRegex(ValueError, "未提取到正文"):
+                    import_file("blank.pdf", scan.tobytes())
+                ocr.assert_not_called()
+
+    def test_pdf_mixes_native_and_vector_pages_and_reports_unreadable_pages(self):
+        with pymupdf.open() as doc:
+            doc.new_page().draw_rect((72, 50, 180, 80), fill=(0, 0, 0))
+            doc.new_page().insert_text((72, 50), "Second page selectable.")
+            doc.new_page().draw_rect((72, 50, 180, 80), fill=(0, 0, 0))
+            raw = doc.tobytes()
+
+        def recognize(folder, pages):
+            self.assertEqual(pages, [1, 3])
+            self.assertEqual({p.name for p in folder.iterdir()}, {"001.png", "003.png"})
+            return {1: ["第一页为图形文字。"], 3: []}
+
+        with (patch("src.data.policy_import.read_ocr_paragraphs", side_effect=recognize),
+              patch("src.data.policy_import.download_policy", return_value=(URL, "application/pdf", raw))):
+            draft = import_link(URL)
+        self.assertEqual(draft.final_url, URL)
+        self.assertEqual(draft.unreadable_pages, (3,))
+        self.assertEqual([(s.paragraph_id, s.page_no, s.from_ocr) for s in draft.segments],
+                         [("P001", 1, True), ("P002", 2, False)])
+        with TemporaryDirectory(prefix=".m6-ocr-test-", dir=Path(__file__).resolve().parents[1]) as folder:
+            db = Path(folder) / "cases.db"
+            case_id, _ = save_imported_case(db, draft, title="混合 PDF", day="", clock="", evidence="")
+            self.assertEqual(load_imported_case(db, case_id).segments, draft.segments)
+
+    def test_ocr_groups_adjacent_lines_and_rejects_missing_pages(self):
+        lines = [{"text": "申 报 条 件", "top": 0, "bottom": 20},
+                 {"text": "以 公 告 为 准。", "top": 30, "bottom": 50},
+                 {"text": "第 二 条", "top": 95, "bottom": 115}]
+        with patch("src.data.pdf_ocr._run_windows_ocr", return_value={"001": lines}):
+            self.assertEqual(read_ocr_paragraphs(Path("unused"), [1]), {1: ["申报条件以公告为准。", "第二条"]})
+            with self.assertRaisesRegex(ValueError, "未返回全部页码"):
+                read_ocr_paragraphs(Path("unused"), [1, 2])
 
     def test_docx_text_and_date_only(self):
         result = import_file("policy.docx", _docx("发布日期：2025年3月5日"))

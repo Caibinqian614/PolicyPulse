@@ -30,9 +30,13 @@ def _clue(clue: PublicationClue) -> None:
 
 
 def _preview(segments: tuple[Segment, ...]) -> None:
+    ocr_pages = {segment.page_no for segment in segments if segment.from_ocr}
+    if ocr_pages:
+        st.warning(f"{len(ocr_pages)} 页使用本机 OCR 识别。请对照原 PDF 核对日期、数字和引文。")
     with st.expander(f"查看政策原文（{len(segments)} 段）", expanded=True):
         blocks = [
-            f"{segment.paragraph_id}{f' · 第 {segment.page_no} 页' if segment.page_no else ''}  {segment.text}"
+            f"{segment.paragraph_id}{f' · 第 {segment.page_no} 页' if segment.page_no else ''}"
+            f"{' · OCR' if segment.from_ocr else ''}  {segment.text}"
             for segment in segments
         ]
         st.code("\n\n".join(blocks), language=None, wrap_lines=True, height=330)
@@ -65,18 +69,19 @@ def render_new_case(store_path: Path) -> None:
         url = st.text_input("政策链接", placeholder="https://www.gov.cn/…", max_chars=2000)
     else:
         file = st.file_uploader("政策文件", type=["pdf", "docx"], max_upload_size=MAX_DOCUMENT_BYTES // (1024 * 1024))
-        st.caption("支持有文字层的 PDF 和 DOCX，每份最多 10 MiB。")
+        st.caption("支持 PDF 和 DOCX，每份最多 10 MiB。Windows 可在本机识别没有可提取文字的页面。")
 
     fingerprint = (mode, url.strip()) if mode == "官方政策链接" else (mode, file.file_id if file else None)
     if st.button("提取正文", type="primary"):
         st.session_state.pop("m6_draft", None)
         try:
-            if mode == "官方政策链接":
-                draft = import_link(url)
-            elif file is not None:
-                draft = import_file(file.name, file.getvalue())
-            else:
-                raise ValueError("请先上传政策文件。")
+            with st.spinner("正在提取政策正文，图像页面需要逐页识别…"):
+                if mode == "官方政策链接":
+                    draft = import_link(url)
+                elif file is not None:
+                    draft = import_file(file.name, file.getvalue())
+                else:
+                    raise ValueError("请先上传政策文件。")
         except ValueError as error:
             st.error(str(error))
         else:
@@ -91,6 +96,9 @@ def render_new_case(store_path: Path) -> None:
     st.subheader("核对材料")
     _source(draft.source_name, draft.final_url)
     _clue(draft.clue)
+    if draft.unreadable_pages:
+        pages = "、".join(map(str, draft.unreadable_pages))
+        st.warning(f"第 {pages} 页未识别到文字。请核对缺失页面后再保存。")
     revision = st.session_state["m6_draft_revision"]
     _preview(draft.segments)
     with st.form(f"m6_save_{revision}"):
