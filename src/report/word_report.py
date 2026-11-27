@@ -13,18 +13,19 @@ from docx.shared import Mm, Pt, RGBColor
 
 from src.report.chart_image import chart_image
 from src.report.presentation import (
-    Charts, Metadata, METHOD_SOURCE, Table, chart_notes, report_header, report_headline, report_sections, report_title,
+    APPENDIX, Charts, Metadata, METHOD_SOURCE, Table, chart_note, report_header, report_headline, report_sections,
+    report_title,
 )
 from src.report.research_report import ResearchReport
 
 
-INK = "000000"
+INK = "171E26"
 ACCENT = "203951"
 MUTED = "46586A"
-RULE = "D9D9D9"
+RULE = "D3DEE6"
 SERIF_CJK = "SimSun"
 SERIF_LATIN = "Times New Roman"
-CONTENT_WIDTH_MM = 172
+CONTENT_WIDTH_MM = 165
 
 
 def render_docx(report: ResearchReport) -> bytes:
@@ -45,63 +46,61 @@ def render_docx(report: ResearchReport) -> bytes:
     return output.getvalue()
 
 
-def _add_metadata(
-    document, metadata: Metadata, style: str = "Report Metadata", *, keep_with_sources: bool = False,
-) -> None:
+def _add_metadata(document, metadata: Metadata, style: str = "Report Metadata") -> None:
     for label, value in metadata.rows:
         paragraph = document.add_paragraph(style=style)
-        if keep_with_sources:
-            paragraph.paragraph_format.keep_with_next = True
         paragraph.add_run(label + "　").bold = True
         paragraph.add_run(value)
 
 
 def _add_body(document, report: ResearchReport) -> None:
-    document.add_paragraph(report_title(report), style="Title")
+    title = report_title(report)
+    title_p = document.add_paragraph(style="Title")
+    title_run = title_p.add_run(title)
+    if len(title) > 38:
+        title_run.font.size = Pt(22)
     document.add_paragraph(report_headline(report), style="Subtitle")
     _add_metadata(document, report_header(report), "Report Front Matter")
 
-    for section_number, (heading, content) in enumerate(report_sections(report)):
-        document.add_heading(heading, level=1)
+    for heading, content in report_sections(report):
+        section = document.add_heading(heading, level=1)
+        if heading == APPENDIX:
+            section.paragraph_format.page_break_before = True
+            section.paragraph_format.space_before = Pt(0)
         blocks = list(content)
         previous_table = False
         for index, block in enumerate(blocks):
             if isinstance(block, Table):
                 if previous_table:
                     document.add_paragraph(style="Report Table Spacer")
-                _add_table(document, block, summary=section_number == 0)
+                _add_table(document, block)
             elif isinstance(block, Charts):
                 _add_charts(document, block)
             elif isinstance(block, tuple):
                 document.add_heading(block[0], level=block[1])
             elif isinstance(block, Metadata):
-                _add_metadata(document, block, keep_with_sources=heading.startswith("附录二"))
+                _add_metadata(document, block)
             else:
-                paragraph = document.add_paragraph(block)
+                paragraph = document.add_paragraph(block, style="Report Appendix" if heading == APPENDIX else "Normal")
                 if previous_table:
                     paragraph.paragraph_format.space_before = Pt(5)
                 if index + 1 < len(blocks) and isinstance(blocks[index + 1], Table):
                     paragraph.paragraph_format.keep_with_next = True
             previous_table = isinstance(block, Table)
 
-    document.add_heading("原始来源链接", level=2)
-    sources = [*report.sources, METHOD_SOURCE]
-    for index, (name, url) in enumerate(sources):
-        if index % 2 == 0:
-            paragraph = document.add_paragraph(style="Report Metadata")
-            paragraph.paragraph_format.keep_with_next = index + 2 < len(sources)
-        else:
-            paragraph.add_run("　·　")
+    paragraph = document.add_paragraph(style="Report Metadata")
+    paragraph.paragraph_format.space_before = Pt(3)
+    paragraph.add_run("数据与方法来源　").bold = True
+    for index, (name, url) in enumerate((*report.sources, METHOD_SOURCE)):
+        if index:
+            paragraph.add_run(" · ")
         _add_source_link(paragraph, name, url)
 
 
 def _add_charts(document, block: Charts) -> None:
     figure = document.add_paragraph(style="Report Figure")
     figure.add_run().add_picture(chart_image(block), width=Mm(CONTENT_WIDTH_MM))
-    notes = chart_notes(block)
-    for index, note in enumerate(notes):
-        paragraph = document.add_paragraph(note, style="Report Caption")
-        paragraph.paragraph_format.keep_with_next = index < len(notes) - 1
+    document.add_paragraph(chart_note(block), style="Report Caption")
 
 
 def _set_fonts(properties) -> None:
@@ -116,27 +115,28 @@ def _style_document(document, report: ResearchReport) -> None:
     section = document.sections[0]
     section.page_width = Mm(210)
     section.page_height = Mm(297)
-    section.top_margin = section.bottom_margin = Mm(17)
+    section.top_margin, section.bottom_margin = Mm(21), Mm(19)
     section.left_margin = section.right_margin = Mm((210 - CONTENT_WIDTH_MM) / 2)
-    section.header_distance = section.footer_distance = Mm(8)
+    section.header_distance, section.footer_distance = Mm(10), Mm(9)
     default_fonts = document.styles.element.find(qn("w:docDefaults")).find(qn("w:rPrDefault"))
     _set_fonts(default_fonts.find(qn("w:rPr")))
 
     for name, (size, before, after, line_spacing, bold, color) in {
-        "Normal": (10.5, 0, 6, 1.23, False, INK),
-        "Title": (22, 0, 6, 1.12, True, INK),
-        "Subtitle": (11.5, 0, 9, 1.15, True, INK),
-        "Heading 1": (14, 13, 6, 1.12, True, INK),
-        "Heading 2": (11.5, 9, 4, 1.12, True, INK),
+        "Normal": (11, 0, 6, 1.24, False, INK),
+        "Title": (25, 0, 8, 1.12, True, INK),
+        "Subtitle": (13, 0, 8, 1.16, False, ACCENT),
+        "Heading 1": (16, 10, 6, 1.16, True, INK),
+        "Heading 2": (12.5, 7, 4, 1.17, True, INK),
         "Heading 3": (10.5, 8, 4, 1.12, True, INK),
         "Report Front Matter": (9.5, 0, 3, 1.12, False, MUTED),
         "Report Metadata": (9, 0, 2, 1.10, False, MUTED),
-        "Report Table": (9.5, 0, 0, 1.13, False, INK),
-        "Report Figure": (10, 7, 3, 1.0, False, INK),
+        "Report Appendix": (10, 0, 5, 1.22, False, INK),
+        "Report Table": (10, 0, 0, 1.13, False, INK),
+        "Report Figure": (10, 3, 3, 1.0, False, INK),
         "Report Caption": (9, 0, 2, 1.12, False, MUTED),
         "Report Table Spacer": (5, 0, 3, 1.0, False, INK),
-        "Header": (8.5, 0, 0, 1.0, False, INK),
-        "Footer": (8.5, 0, 0, 1.0, False, MUTED),
+        "Header": (9, 0, 0, 1.0, False, MUTED),
+        "Footer": (9, 0, 0, 1.0, False, MUTED),
     }.items():
         if name.startswith("Report "):
             style = document.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
@@ -157,31 +157,41 @@ def _style_document(document, report: ResearchReport) -> None:
             if (border := properties.find(qn("w:pBdr"))) is not None:
                 properties.remove(border)
 
-    for name in ("Title", "Subtitle", "Report Front Matter", "Report Figure"):
+    for name in ("Title", "Subtitle", "Report Front Matter", "Report Figure", "Heading 1", "Heading 2"):
         document.styles[name].paragraph_format.keep_with_next = True
     document.styles["Report Figure"].paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
     document.styles["Footer"].paragraph_format.tab_stops.clear_all()
-    if report.sample:
-        header = section.header.paragraphs[0]
-        header.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-        header.add_run("隔离验收样例")
+    header = section.header.paragraphs[0]
+    header.add_run("PolicyPulse　|　隔离验收样例" if report.sample else "PolicyPulse　|　A 股行业研究")
+    _add_rule(header, "bottom")
     footer = section.footer.paragraphs[0]
+    _add_rule(footer, "top")
     footer.paragraph_format.tab_stops.add_tab_stop(Mm(CONTENT_WIDTH_MM), WD_TAB_ALIGNMENT.RIGHT)
-    footer.add_run("PolicyPulse\t")
+    footer.add_run("政策事件研究\t")
     field = OxmlElement("w:fldSimple")
     field.set(qn("w:instr"), "PAGE")
     footer._p.append(field)
 
 
-def _add_table(document, block: Table, *, summary: bool) -> None:
+def _add_rule(paragraph, side: str) -> None:
+    borders = OxmlElement("w:pBdr")
+    border = OxmlElement(f"w:{side}")
+    for name, value in (("val", "single"), ("sz", "4"), ("space", "5"), ("color", RULE)):
+        border.set(qn(f"w:{name}"), value)
+    borders.append(border)
+    paragraph._p.get_or_add_pPr().append(borders)
+
+
+def _add_table(document, block: Table) -> None:
     table = document.add_table(rows=1, cols=len(block.headings))
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     table.autofit = False
-    for column, width in zip(table.columns, block.widths):
+    widths = [width * CONTENT_WIDTH_MM / sum(block.widths) for width in block.widths]
+    for column, width in zip(table.columns, widths):
         column.width = Mm(width)
     properties = table._tbl.tblPr
     border = OxmlElement("w:tblBorders")
-    for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
+    for side in ("top", "bottom", "insideH"):
         edge = OxmlElement("w:" + side)
         edge.set(qn("w:val"), "single")
         edge.set(qn("w:color"), RULE)
@@ -189,8 +199,7 @@ def _add_table(document, block: Table, *, summary: bool) -> None:
         border.append(edge)
     properties.append(border)
     padding = OxmlElement("w:tblCellMar")
-    horizontal_padding = 85 if len(block.headings) >= 8 else 125
-    for side, size in (("top", 83), ("bottom", 83), ("left", horizontal_padding), ("right", horizontal_padding)):
+    for side, size in (("top", 69), ("bottom", 69), ("left", 110), ("right", 110)):
         edge = OxmlElement("w:" + side)
         edge.set(qn("w:w"), str(size))
         edge.set(qn("w:type"), "dxa")
@@ -204,13 +213,13 @@ def _add_table(document, block: Table, *, summary: bool) -> None:
         if index == 0:
             row_properties.append(OxmlElement("w:tblHeader"))
         penultimate_numeric_row = block.numeric_start < len(block.headings) and index == len(block.rows) - 1
-        keep_with_next = index == 0 or penultimate_numeric_row or (summary and index < len(block.rows))
-        for col, (cell, value, width) in enumerate(zip(row.cells, values, block.widths)):
+        keep_with_next = index == 0 or penultimate_numeric_row
+        for col, (cell, value, width) in enumerate(zip(row.cells, values, widths)):
             cell.width = Mm(width)
             cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
             if index % 2 == 0:
                 shade = OxmlElement("w:shd")
-                shade.set(qn("w:fill"), ACCENT if index == 0 else "F1F5F8")
+                shade.set(qn("w:fill"), "E9F0F5" if index == 0 else "F6F8FA")
                 cell._tc.get_or_add_tcPr().append(shade)
             paragraph = cell.paragraphs[0]
             paragraph.style = "Report Table"
@@ -218,9 +227,7 @@ def _add_table(document, block: Table, *, summary: bool) -> None:
             if col >= block.numeric_start:
                 paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
             run = paragraph.add_run(value)
-            run.bold = index == 0 or (summary and col < 2)
-            if index == 0:
-                run.font.color.rgb = RGBColor.from_string("FFFFFF")
+            run.bold = index == 0
 
 
 def _add_source_link(paragraph, name: str, url: str) -> None:

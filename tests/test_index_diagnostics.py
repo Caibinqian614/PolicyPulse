@@ -38,12 +38,16 @@ class IndexDiagnosticsTests(unittest.TestCase):
         del bars[calendar[event - 40]]
         del bars[calendar[event - 30]]
         bars[day] = IndexBar(104, 96, 10)
+        bars[calendar[event + 1]] = IndexBar(103, 97, 15)
         result = calculate_index_diagnostics(snapshot, inputs, summary, [], {symbol: bars, benchmark: {}})
         self.assertEqual(result["historical"], {"percentile": 1.0, "count": 90, "at_or_below": 90})
         ratios = result["ratios"][symbol]
         self.assertEqual((ratios["amount"]["ratio"], ratios["amount"]["count"]), (0.5, 58))
         self.assertEqual((ratios["amplitude"]["ratio"], ratios["amplitude"]["count"]), (2, 57))
         self.assertIsNone(result["ratios"][benchmark]["amount"]["ratio"])
+        following = result["next_day_ratios"][symbol]
+        self.assertEqual((following["amount"]["ratio"], following["amount"]["count"]), (0.75, 58))
+        self.assertEqual((following["amplitude"]["ratio"], following["amplitude"]["count"]), (1.5, 57))
 
     def test_raw_fields_and_integrity(self):
         symbol, benchmark = "801790", "000300"

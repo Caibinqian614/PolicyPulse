@@ -1,7 +1,7 @@
 """Build a report from the selected event-study run and its precise review inputs."""
 
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from math import isclose
 from pathlib import Path
 
@@ -15,8 +15,8 @@ from src.services.policy_analysis import reviewed_industry_handoff
 from src.services.research_workspace import read_daily_rows
 
 
-TEMPLATE_VERSION = "v0-report-4"
-IMPORTED_TEMPLATE_VERSION = "m9-report-4"
+TEMPLATE_VERSION = "v0-report-5"
+IMPORTED_TEMPLATE_VERSION = "m9-report-5"
 DIRECTIONS = {"positive": "正向", "negative": "负向", "mixed": "混合", "unclear": "不明确"}
 RELATIONSHIPS = {"direct": "直接", "indirect": "间接"}
 STATUS = {
@@ -119,12 +119,6 @@ def format_coefficient(value: float | None) -> str:
     return "—" if value is None else f"{value:.6f}"
 
 
-def evidence_tags(fact: dict, pages: dict[str, int] | None = None) -> str:
-    ids = dict.fromkeys(entry["paragraph_id"] for entry in fact["evidence"])
-    pages = pages or {}
-    return "、".join(f"{pid}（第 {pages[pid]} 页）" if pid in pages else pid for pid in ids)
-
-
 def _direction_comparison(row: dict, hypotheses: list[dict], inputs: dict) -> str:
     if inputs["analysis_mode"] == "descriptive":
         return "方向无法直接比较（描述性观察）"
@@ -205,11 +199,20 @@ def _window_rows(daily: list[dict], start: int, end: int) -> dict:
 
 def add_index_context(report: ResearchReport, snapshot: MarketSnapshot, bars: dict) -> None:
     inputs = {"estimation_window": ESTIMATION_WINDOW, **report.inputs}
+    benchmark = inputs["benchmark_code"]
     for outcome in report.outcomes:
         code = outcome["index_code"]
         daily = [row for row in report.daily_rows if row["index_code"] == code]
+        first = snapshot.trading_dates.index(date.fromisoformat(daily[0]["trade_date"]))
+        if first:
+            day = snapshot.trading_dates[first - 1]
+            outcome["base_close"] = {
+                "trade_date": day.isoformat(),
+                "industry_close": snapshot.prices[code].get(day),
+                "benchmark_close": snapshot.prices[benchmark].get(day),
+            }
         outcome["index_metrics"] = calculate_index_diagnostics(
-            snapshot, inputs, outcome, daily, {key: bars[key] for key in (code, inputs["benchmark_code"])},
+            snapshot, inputs, outcome, daily, {key: bars[key] for key in (code, benchmark)},
         )
         main = outcome["main_window"]
         outcome["main_history"] = historical_percentile(snapshot, inputs, outcome, main["offsets"], main["car"])

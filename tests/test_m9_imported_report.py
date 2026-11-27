@@ -17,7 +17,8 @@ from src.data.policy_store import PolicyStore
 from src.market.trading_calendar import required_trading_dates
 from src.policy.llm_client import Completion
 from src.report.imported_report import archive_imported_docx, build_imported_report
-from src.report.research_report import format_percent
+from src.report.presentation import APPENDIX
+from src.report.research_report import IMPORTED_TEMPLATE_VERSION, format_percent
 from src.report.word_report import render_docx
 from src.services.imported_study import list_imported_runs, run_imported_study, save_market_event
 from src.services.policy_analysis import analyze_policy, review_hypothesis
@@ -105,15 +106,21 @@ class ImportedReportsTests(unittest.TestCase):
         self.assertIn("参考交易日", report.scope)
         self.assertTrue(report.file_name.endswith("_m5_p5_report.docx"))
         doc = Document(BytesIO(render_docx(report)))
-        self.assertIn("描述性观察", "\n".join(p.text for p in doc.paragraphs))
-        self.assertIn("P001（第 2 页）", "\n".join(p.text for p in doc.paragraphs))
-        self.assertEqual(doc.tables[0].cell(1, 1).text, format_percent(report.outcomes[0]["main_window"]["car"]))
+        body = "\n".join(p.text for p in doc.paragraphs)
+        self.assertIn("描述性观察", body)
+        self.assertIn("原文段号　P001", body)
+        self.assertNotIn("第 2 页", body)
+        self.assertIn("补贴支持汽车置换需求", body)
+        self.assertIn("个股广度待核实", body)
+        self.assertIn("主窗口 CAR 为 " + format_percent(report.outcomes[0]["main_window"]["car"]), body)
+        appendix = next(p for p in doc.paragraphs if p.text == APPENDIX)
+        self.assertTrue(appendix.paragraph_format.page_break_before)
         self.assertEqual(doc.paragraphs[0].text, "汽车置换补助对汽车的影响")
         daily = next(table for table in doc.tables if table.cell(0, 1).text == "交易日")
-        self.assertEqual(len(daily.rows), 12)
-        self.assertEqual(daily.cell(1, 2).text, f"{float(report.daily_rows[0]['industry_close']):,.2f}")
-        comparison = next(table for table in doc.tables if table.cell(0, 0).text == "候选参考日")
-        self.assertEqual(comparison.cell(2, 4).text, "缺同口径对照")
+        self.assertEqual(len(daily.rows), 13)
+        self.assertEqual(daily.cell(1, 0).text, "基期")
+        self.assertEqual(daily.cell(2, 2).text, f"{float(report.daily_rows[0]['industry_close']):,.2f}")
+        self.assertIn("候选参考日2025-01-09暂缺同口径对照", body)
 
     def test_descriptive_counterpart_uses_same_revision_only(self):
         save_market_event(self.case, "2025-01-08", "", "date", "只能核定日期", self.market)
@@ -158,6 +165,7 @@ class ImportedReportsTests(unittest.TestCase):
             self.assertEqual(meta["report_id"], folder.name)
             self.assertEqual(meta["run_id"], report.run_id)
             self.assertEqual(meta["report_industry_codes"], ["801880"])
+            self.assertEqual(meta["template_version"], IMPORTED_TEMPLATE_VERSION)
             self.assertIn(meta["report_id"], "\n".join(p.text for p in Document(BytesIO(body)).paragraphs))
             self.assertEqual(meta["sha256"], sha256(body))
             self.assertIn(body, downloaded)
@@ -178,7 +186,9 @@ class ImportedReportsTests(unittest.TestCase):
         titles = [p.text for p in doc.paragraphs if p.style.name == "Title"]
         self.assertEqual(titles, ["汽车置换补助对银行的影响"])
         self.assertEqual(doc.paragraphs[0].text, "汽车置换补助对银行的影响")
-        self.assertIn("人工复核　42", [p.text for p in doc.paragraphs])
+        body = "\n".join(p.text for p in doc.paragraphs)
+        self.assertIn("人工复核　42", body)
+        self.assertNotIn(f"人工复核　{self.approved_id}", body)
         self.assertEqual(len([table for table in doc.tables if table.cell(0, 1).text == "交易日"]), 1)
         selected = mixed.for_industry("801880")
         self.assertNotIn("https://example.test/bank", [url for _, url in selected.sources])

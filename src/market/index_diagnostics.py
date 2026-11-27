@@ -63,8 +63,8 @@ def _ratio(current: float | None, history: list[float | None]) -> dict:
             "ratio": current / reference if current is not None and reference else None}
 
 
-def _event_day_ratios(
-    snapshot: MarketSnapshot, code: str, bars: dict[date, IndexBar], event_index: int,
+def _day_ratios(
+    snapshot: MarketSnapshot, code: str, bars: dict[date, IndexBar], event_index: int, offset: int,
 ) -> dict:
     calendar = snapshot.trading_dates
     prices = snapshot.prices[code]
@@ -79,7 +79,7 @@ def _event_day_ratios(
 
     start, end = REFERENCE_OFFSETS
     history = [values_at(index) for index in range(max(0, event_index + start), event_index + end + 1)]
-    amount, amplitude = values_at(event_index)
+    amount, amplitude = values_at(event_index + offset)
     return {"amount": _ratio(amount, [item[0] for item in history]),
             "amplitude": _ratio(amplitude, [item[1] for item in history])}
 
@@ -88,8 +88,12 @@ def calculate_index_diagnostics(
     snapshot: MarketSnapshot, inputs: dict, summary: dict, daily: list[dict], bars: dict[str, dict[date, IndexBar]],
 ) -> dict:
     event_index = snapshot.trading_dates.index(date.fromisoformat(inputs["event_date"]))
+    next_day_covered = inputs["event_window"][1] >= 1 and event_index + 1 < len(snapshot.trading_dates)
     return {
         "segments": segment_cars(daily, tuple(inputs["event_window"])),
         "historical": historical_percentile(snapshot, inputs, summary, tuple(inputs["event_window"]), summary["car"]),
-        "ratios": {code: _event_day_ratios(snapshot, code, series, event_index) for code, series in bars.items()},
+        "ratios": {code: _day_ratios(snapshot, code, series, event_index, 0) for code, series in bars.items()},
+        "next_day_ratios": {
+            code: _day_ratios(snapshot, code, series, event_index, 1) for code, series in bars.items()
+        } if next_day_covered else {},
     }

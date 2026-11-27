@@ -1,6 +1,7 @@
 """Preview and download the report associated with one quantitative run."""
 
 from pathlib import Path
+import re
 import sqlite3
 from collections.abc import Callable
 
@@ -13,12 +14,13 @@ from src.data.policy_case import PolicyCase
 from src.data.policy_store import PolicyStore
 from src.report.imported_report import DEMO_REPORT_ROOT, archive_docx, archive_imported_docx, build_imported_report
 from src.report.presentation import (
-    Charts, Metadata, METHOD_SOURCE, Table, chart_notes, report_header, report_headline, report_sections, report_title,
+    APPENDIX, Charts, Metadata, METHOD_SOURCE, Table, chart_note, report_header, report_headline, report_sections,
+    report_title,
 )
 from src.report.research_report import ResearchReport, build_research_report
 from src.services.imported_study import list_imported_runs, load_imported_run
 from src.services.stock_study import list_stock_snapshot_ids
-from src.ui.market_view import _ar_chart, _car_chart, _returns_chart, render_market_result
+from src.ui.market_view import render_market_result
 
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -26,31 +28,31 @@ CURRENT = "current"
 
 
 def _render_charts(block: Charts, key: str) -> None:
-    notes = chart_notes(block)
-    st.markdown("**图 1　累计实际收益与累计异常收益**")
-    actual = _returns_chart(block.daily, block.name)
-    actual.add_trace(_car_chart(block.daily).data[0].update(
-        name="CAR", showlegend=True, line={"color": "#B95336", "dash": "dash"},
-    ))
-    st.plotly_chart(actual, key=f"{key}_returns")
-    st.caption(notes[0])
-    st.markdown("**图 2　每日 AR 及事件分段**")
-    st.plotly_chart(_ar_chart(block.daily), key=f"{key}_ar")
-    st.caption(notes[1])
-    if block.breadth:
-        st.markdown("**图 3　逐日个股涨跌分布**")
-        fig = go.Figure()
-        dates = [row["trade_date"] for row in block.breadth]
-        counts = [row["count"] for row in block.breadth]
-        missing = [block.members - count for count in counts]
-        for field, label, color in (("up", "上涨", "#B95336"), ("down", "下跌", "#176B72"),
-                                    ("flat", "持平", "#64748B"), ("missing", "缺数", "#BAC1CA")):
-            values = missing if field == "missing" else [row[field] for row in block.breadth]
-            fig.add_bar(name=label, x=dates, y=values, marker_color=color)
-        fig.update_layout(barmode="stack", height=280, yaxis_title="股票数", hovermode="x unified", margin={"t": 15})
-        fig.update_xaxes(type="category")
-        st.plotly_chart(fig, key=f"{key}_breadth")
-        st.caption(notes[2])
+    dates = block.dates
+    event = next(row["trade_date"] for row in block.daily if int(row["relative_day"]) == 0)
+    actual, car = go.Figure(), go.Figure()
+    for figure, field, name, color in (
+        (actual, "cumulative_actual_return", block.name, "#215B72"),
+        (actual, "cumulative_benchmark_return", "沪深 300", "#586C86"),
+        (car, "car", "CAR", "#A6513E"),
+    ):
+        figure.add_scatter(x=dates, y=block.values(field), name=name, mode="lines+markers", line={"color": color})
+    for column, figure, title, suffix in zip(
+        st.columns(2), (actual, car), ("累计实际收益", "累计异常收益（CAR）"), ("returns", "car"),
+    ):
+        figure.add_vline(x=event, line_dash="dot", line_color="#75899A")
+        figure.update_xaxes(type="category")
+        figure.update_yaxes(tickformat=".1%")
+        figure.update_layout(height=285, showlegend=suffix == "returns", hovermode="x unified",
+                             margin={"t": 12, "b": 38}, legend={"orientation": "h"})
+        with column:
+            st.markdown(f"**{title}**")
+            st.plotly_chart(figure, key=f"{key}_{suffix}")
+    st.caption(chart_note(block))
+
+
+def _render_prose(text: str) -> None:
+    st.markdown(re.sub(r"([\\`*_{}\[\]<>#+|])", r"\\\1", text))
 
 
 def _render_blocks(blocks, run_id: str) -> None:
@@ -66,12 +68,12 @@ def _render_blocks(blocks, run_id: str) -> None:
             for label, value in block.rows:
                 st.caption(f"{label}　{value}")
         else:
-            st.text(block)
+            _render_prose(block)
 
 
 def _render_preview(report: ResearchReport, download: Callable[[], bytes], key: str) -> None:
     st.subheader(report_title(report))
-    st.text(report_headline(report))
+    _render_prose(report_headline(report))
     _render_blocks([report_header(report)], report.run_id)
     if report.descriptive:
         st.info("描述性观察。本次结果以所选参考交易日计算。")
@@ -79,18 +81,15 @@ def _render_preview(report: ResearchReport, download: Callable[[], bytes], key: 
         "下载研究报告（DOCX）", data=download, file_name=report.file_name,
         mime=DOCX_MIME, key=key, on_click="ignore", type="primary",
     )
-    for level, (heading, blocks) in enumerate(report_sections(report)):
-        if level == 0:
-            st.markdown(f"**{heading}**")
+    for heading, blocks in report_sections(report):
+        if heading != APPENDIX:
+            st.markdown(f"#### {heading}")
             _render_blocks(blocks, report.run_id)
         else:
             with st.expander(heading):
                 _render_blocks(blocks, report.run_id)
-                if heading.startswith("附录一"):
-                    st.link_button(*METHOD_SOURCE)
-                if heading.startswith("附录二"):
-                    for name, url in report.sources:
-                        st.link_button(name, url)
+                for name, url in (*report.sources, METHOD_SOURCE):
+                    st.link_button(name, url)
 
 
 def _industry_choice(rows: list[dict], run_id: str) -> str:
