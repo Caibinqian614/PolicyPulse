@@ -1,17 +1,19 @@
 # PolicyPulse
 
-金融大模型课程大作业，面向 A 股的政策事件研究应用。当前工作版本为 `0.2.0.dev11`。可导入政策材料、复核行业假设、计算市场反应并导出 Word。已有 M1 归档的工作区可从「当前案例」打开 V0 真实示例。干净检出内置模拟政策和行情，安装依赖后可离线体验从原文到 Word 的流程。V0 的里程碑与确认状态见[开发计划](task_plan.md)。
+金融大模型课程大作业，面向 A 股的政策事件研究应用。当前版本为 `0.2.0`。可导入政策材料、复核行业假设、计算市场反应并导出 Word。已有 M1 归档的工作区可从「当前案例」打开 V0 真实示例。干净检出内置模拟政策和行情，安装依赖后可离线体验从原文到 Word 的流程。里程碑与验收状态见[开发计划](task_plan.md)。
 
 ## 本地运行
 
-在 `金融大模型/PolicyPulse/` 下执行。技术基线为 Python 3.11，本机使用 Python 3.13.13 实测。若本机仅装了 3.13，创建环境时将 `py -3.11` 改为 `py -3.13`。已有该项目环境时直接安装依赖即可。
+在解压后的 `PolicyPulse-0.2.0/` 或仓库根目录下执行。Windows 交付环境使用 Python 3.13.13。创建独立的 Python 3.13 虚拟环境，用该环境安装依赖和启动应用。
 
 ~~~powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --require-hashes --only-binary=:all: -r requirements-win-py313.lock.txt
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ~~~
+
+首次安装锁定依赖时需要访问 PyPI。上方锁定清单适用于 Windows x64 和 Python 3.13，包含验收版本及下载校验值。`requirements.txt` 保留项目的直接依赖清单。
 
 访问 `http://127.0.0.1:8501`。干净检出会打开「离线演示」。查看示例政策和预置行业候选，选择行业，在「市场反应」点击「运行市场分析」，然后下载 Word。演示使用模拟政策、行情和复核，按正式的市场模型计算和报告模板出结果。依赖安装完成后即可断网演示。
 
@@ -118,7 +120,7 @@ python -m unittest discover -s tests -v
 
 ### 配置真实模型
 
-从 `.env.example` 复制项目根目录的 `.env`，填写 `LLM_PROVIDER`、`LLM_BASE_URL`、`LLM_MODEL` 和 `LLM_API_KEY`。基址可填写兼容接口的根地址或完整 `/chat/completions` 路径。选用的模型须支持 JSON 对象响应。密钥由 `.env` 或环境变量读取，`.env` 已由 Git 忽略。本机已配置 DeepSeek V4.1 Flash，官方接口基址为 `https://api.deepseek.com`，模型标识为 `deepseek-flash`。 [DeepSeek API 接入文档](https://api-docs.deepseek.com/zh-cn/)、[JSON 输出](https://api-docs.deepseek.com/zh-cn/guides/json_mode/)。
+从 `.env.example` 复制项目根目录的 `.env`，填写 `LLM_PROVIDER`、`LLM_BASE_URL`、`LLM_MODEL` 和 `LLM_API_KEY`。基址可填写兼容接口的根地址或完整 `/chat/completions` 路径。选用的模型须支持 JSON 对象响应。密钥由 `.env` 或环境变量读取，`.env` 已由 Git 忽略。既有 DeepSeek 验收使用 `https://api.deepseek.com` 和模型标识 `deepseek-flash`。 [DeepSeek API 接入文档](https://api-docs.deepseek.com/zh-cn/)、[JSON 输出](https://api-docs.deepseek.com/zh-cn/guides/json_mode/)。
 
 ~~~powershell
 python -m scripts.m3_policy analyze
