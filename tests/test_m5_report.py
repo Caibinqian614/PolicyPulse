@@ -5,6 +5,7 @@ from io import BytesIO
 from pathlib import Path
 
 from docx import Document
+from docx.oxml.ns import qn
 
 from src.data.m1_snapshot import csv_bytes, sha256
 from src.data.policy_case import PolicyCase
@@ -84,6 +85,12 @@ class ReportTests(unittest.TestCase):
         document = Document(BytesIO(render_docx(report)))
         self.assertEqual(document.paragraphs[0].text, "发布会测试对银行的影响")
         self.assertEqual(document.paragraphs[0].style.name, "Title")
+        for name in ("Title", "Subtitle", "Normal", "Heading 1", "Report Table", "Report Caption", "Header", "Footer"):
+            fonts = document.styles[name].element.rPr.rFonts
+            self.assertEqual(fonts.get(qn("w:eastAsia")), "SimSun")
+            self.assertEqual(fonts.get(qn("w:ascii")), "Times New Roman")
+            self.assertEqual(fonts.get(qn("w:hAnsi")), "Times New Roman")
+            self.assertIsNone(fonts.get(qn("w:asciiTheme")))
         self.assertEqual(document.tables[0].cell(1, 1).text, "+3.0000%")
         self.assertIn("完整窗口 CAR +3.0000%", "\n".join(p.text for p in document.paragraphs))
         daily = next(table for table in document.tables if table.cell(0, 1).text == "交易日")

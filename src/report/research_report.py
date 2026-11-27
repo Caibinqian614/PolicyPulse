@@ -15,8 +15,8 @@ from src.services.policy_analysis import reviewed_industry_handoff
 from src.services.research_workspace import read_daily_rows
 
 
-TEMPLATE_VERSION = "v0-report-3"
-IMPORTED_TEMPLATE_VERSION = "m9-report-3"
+TEMPLATE_VERSION = "v0-report-4"
+IMPORTED_TEMPLATE_VERSION = "m9-report-4"
 DIRECTIONS = {"positive": "正向", "negative": "负向", "mixed": "混合", "unclear": "不明确"}
 RELATIONSHIPS = {"direct": "直接", "indirect": "间接"}
 STATUS = {
