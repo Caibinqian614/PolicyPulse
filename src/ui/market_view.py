@@ -13,6 +13,7 @@ from src.policy.schemas import INDUSTRIES
 from src.services.imported_study import load_index_diagnostics
 from src.services.policy_analysis import reviewed_industry_handoff
 from src.services.research_workspace import find_reviewed_result, read_daily_rows, run_reviewed_study
+from src.ui.stock_view import render_stock_metrics
 
 
 PRIMARY = "#176B72"
@@ -123,6 +124,9 @@ def render_market_result(
             }
             for day in daily
         ])
+
+    if market_root is not None:
+        render_stock_metrics(result, code, daily, market_root, widget_key)
 
 
 def _render_index_diagnostics(inputs: dict, summary: dict, daily: list[dict], market_root: Path) -> None:

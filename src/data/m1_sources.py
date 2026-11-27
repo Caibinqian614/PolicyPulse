@@ -37,20 +37,20 @@ OPEN_TIME = "2024-09-24T09:00:00+08:00"
 ANNOUNCEMENT_TIME = "2024-09-24T09:10:58+08:00"
 
 
-def fetch(url: str, context: ssl.SSLContext | None = None) -> bytes:
+def fetch(url: str, context: ssl.SSLContext | None = None, *, timeout: int = 20, attempts: int = 3) -> bytes:
     request = Request(url, headers={
         "User-Agent": "Mozilla/5.0",
         "Accept": "application/json, text/html, text/plain",
         "Referer": "https://www.swsresearch.com/" if url.startswith(SW_URL) else url,
     })
-    for attempt in range(3):
+    for attempt in range(attempts):
         try:
-            with urlopen(request, timeout=20, context=context) as response:
+            with urlopen(request, timeout=timeout, context=context) as response:
                 return response.read()
         except OSError as error:
             retryable = not isinstance(error, HTTPError) or error.code in {429, 500, 502, 503, 504, 508}
             certificate_error = isinstance(getattr(error, "reason", None), ssl.SSLCertVerificationError)
-            if not retryable or certificate_error or attempt == 2:
+            if not retryable or certificate_error or attempt == attempts - 1:
                 raise OSError(f"{url} 请求失败（{error}）") from error
             time.sleep(0.8 * (attempt + 1))
 
