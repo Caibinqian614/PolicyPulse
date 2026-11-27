@@ -107,10 +107,13 @@ class ImportedReportsTests(unittest.TestCase):
         doc = Document(BytesIO(render_docx(report)))
         self.assertIn("描述性观察", "\n".join(p.text for p in doc.paragraphs))
         self.assertIn("P001（第 2 页）", "\n".join(p.text for p in doc.paragraphs))
-        summary = {cell.text: i for i, cell in enumerate(doc.tables[0].rows[0].cells)}
-        self.assertEqual(doc.tables[0].cell(1, summary["完整窗 CAR"]).text, format_percent(report.outcomes[0]["car"]))
+        self.assertEqual(doc.tables[0].cell(1, 1).text, format_percent(report.outcomes[0]["main_window"]["car"]))
+        self.assertEqual(doc.paragraphs[0].text, "汽车置换补助对汽车的影响")
         daily = next(table for table in doc.tables if table.cell(0, 1).text == "交易日")
         self.assertEqual(len(daily.rows), 12)
+        self.assertEqual(daily.cell(1, 2).text, f"{float(report.daily_rows[0]['industry_close']):,.2f}")
+        comparison = next(table for table in doc.tables if table.cell(0, 0).text == "候选参考日")
+        self.assertEqual(comparison.cell(2, 4).text, "缺同口径对照")
 
     def test_descriptive_counterpart_uses_same_revision_only(self):
         save_market_event(self.case, "2025-01-08", "", "date", "只能核定日期", self.market)
@@ -119,7 +122,12 @@ class ImportedReportsTests(unittest.TestCase):
         _, next_day = self.run_window((-1, 1), "2025-01-09")
         report = self.build(primary)
         self.assertEqual(report.reference_runs["2025-01-09"]["run_id"], next_day["run_id"])
-        self.assertIn("car", report.reference_runs["2025-01-09"]["industries"]["801880"])
+        alternate = report.reference_runs["2025-01-09"]["industries"]["801880"]
+        self.assertEqual(alternate["dates"], ("2025-01-09", "2025-01-10"))
+        doc = Document(BytesIO(render_docx(report)))
+        comparison = next(table for table in doc.tables if table.cell(0, 0).text == "候选参考日")
+        self.assertEqual(comparison.cell(2, 1).text, "2025-01-09 至 2025-01-10")
+        self.assertEqual(comparison.cell(2, 3).text, format_percent(alternate["market_adjusted"]))
         self.assertEqual(report.outcomes[0]["main_window"]["offsets"], (0, 1))
 
     def test_cross_case_and_damaged_daily_artifact_are_blocked(self):
@@ -149,5 +157,29 @@ class ImportedReportsTests(unittest.TestCase):
             body = (folder/meta["filename"]).read_bytes()
             self.assertEqual(meta["report_id"], folder.name)
             self.assertEqual(meta["run_id"], report.run_id)
+            self.assertEqual(meta["report_industry_codes"], ["801880"])
+            self.assertIn(meta["report_id"], "\n".join(p.text for p in Document(BytesIO(body)).paragraphs))
             self.assertEqual(meta["sha256"], sha256(body))
             self.assertIn(body, downloaded)
+
+    def test_multi_industry_projection_exports_only_the_selected_review_and_market_rows(self):
+        report = self.build()
+        bank = {**report.outcomes[0], "index_code": "801780", "index_name": "银行"}
+        bank_quote = {"doc_id": self.case.doc_id, "paragraph_id": "P002", "quote": "银行复核的条款"}
+        bank_review = {**report.hypotheses[0], "industry_code": "801780", "review_id": 42, "evidence": [bank_quote]}
+        mixed = replace(
+            report, inputs={**report.inputs, "industry_codes": ["801880", "801780"],
+                            "policy_review_ids": [self.approved_id, 42]},
+            outcomes=[report.outcomes[0], bank], hypotheses=[report.hypotheses[0], bank_review],
+            daily_rows=[*report.daily_rows, *({**day, "index_code": "801780"} for day in report.daily_rows)],
+            sources=[*report.sources, ("申万宏源研究 · 银行（801780）", "https://example.test/bank")],
+        )
+        doc = Document(BytesIO(render_docx(mixed.for_industry("801780"))))
+        titles = [p.text for p in doc.paragraphs if p.style.name == "Title"]
+        self.assertEqual(titles, ["汽车置换补助对银行的影响"])
+        self.assertEqual(doc.paragraphs[0].text, "汽车置换补助对银行的影响")
+        self.assertIn("人工复核　42", [p.text for p in doc.paragraphs])
+        self.assertEqual(len([table for table in doc.tables if table.cell(0, 1).text == "交易日"]), 1)
+        selected = mixed.for_industry("801880")
+        self.assertNotIn("https://example.test/bank", [url for _, url in selected.sources])
+        self.assertTrue(selected.file_name.endswith("_801880_m1_p1_report.docx"))

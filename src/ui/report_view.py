@@ -11,10 +11,11 @@ from src.data.imported_cases import ImportedCase
 from src.data.imported_market import MARKET_ROOT
 from src.data.policy_case import PolicyCase
 from src.data.policy_store import PolicyStore
-from src.report.imported_report import archive_imported_docx, build_imported_report
-from src.report.presentation import Charts, Metadata, Table, report_sections
+from src.report.imported_report import DEMO_REPORT_ROOT, archive_docx, archive_imported_docx, build_imported_report
+from src.report.presentation import (
+    Charts, Metadata, METHOD_SOURCE, Table, chart_notes, report_header, report_headline, report_sections, report_title,
+)
 from src.report.research_report import ResearchReport, build_research_report
-from src.report.word_report import render_docx
 from src.services.imported_study import list_imported_runs, load_imported_run
 from src.ui.market_view import _ar_chart, _car_chart, _returns_chart, render_market_result
 
@@ -23,30 +24,41 @@ DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
 CURRENT = "current"
 
 
+def _render_charts(block: Charts, key: str) -> None:
+    notes = chart_notes(block)
+    st.markdown("**图 1　累计实际收益与累计异常收益**")
+    actual = _returns_chart(block.daily, block.name)
+    actual.add_trace(_car_chart(block.daily).data[0].update(
+        name="CAR", showlegend=True, line={"color": "#B95336", "dash": "dash"},
+    ))
+    st.plotly_chart(actual, key=f"{key}_returns")
+    st.caption(notes[0])
+    st.markdown("**图 2　每日 AR 及事件分段**")
+    st.plotly_chart(_ar_chart(block.daily), key=f"{key}_ar")
+    st.caption(notes[1])
+    if block.breadth:
+        st.markdown("**图 3　逐日个股涨跌分布**")
+        fig = go.Figure()
+        dates = [row["trade_date"] for row in block.breadth]
+        counts = [row["count"] for row in block.breadth]
+        missing = [block.members - count for count in counts]
+        for field, label, color in (("up", "上涨", "#B95336"), ("down", "下跌", "#176B72"),
+                                    ("flat", "持平", "#64748B"), ("missing", "缺数", "#BAC1CA")):
+            values = missing if field == "missing" else [row[field] for row in block.breadth]
+            fig.add_bar(name=label, x=dates, y=values, marker_color=color)
+        fig.update_layout(barmode="stack", height=280, yaxis_title="股票数", hovermode="x unified", margin={"t": 15})
+        fig.update_xaxes(type="category")
+        st.plotly_chart(fig, key=f"{key}_breadth")
+        st.caption(notes[2])
+
+
 def _render_blocks(blocks, run_id: str) -> None:
     for block in blocks:
         if isinstance(block, Table):
             if block.rows:
                 st.table([dict(zip(block.headings, row)) for row in block.rows])
         elif isinstance(block, Charts):
-            key = f"report_{run_id}_{block.code}"
-            left, right = st.columns(2)
-            with left:
-                st.caption("累计实际收益")
-                st.plotly_chart(_returns_chart(block.daily, block.name), key=f"{key}_actual")
-            with right:
-                st.caption("累计异常收益（CAR）")
-                st.plotly_chart(_car_chart(block.daily), key=f"{key}_car")
-            with st.expander("每日 AR 与个股分布"):
-                st.plotly_chart(_ar_chart(block.daily), key=f"{key}_ar")
-                if block.breadth:
-                    fig = go.Figure()
-                    dates = [row["trade_date"] for row in block.breadth]
-                    for field, label, color in (("up", "上涨", "#B95336"), ("down", "下跌", "#176B72"),
-                                                ("flat", "持平", "#64748B")):
-                        fig.add_bar(name=label, x=dates, y=[row[field] for row in block.breadth], marker_color=color)
-                    fig.update_layout(barmode="stack", height=250, yaxis_title="股票数", margin={"t": 15})
-                    st.plotly_chart(fig, key=f"{key}_breadth")
+            _render_charts(block, f"report_{run_id}_{block.code}")
         elif isinstance(block, tuple):
             st.markdown(f"**{block[0]}**")
         elif isinstance(block, Metadata):
@@ -57,9 +69,9 @@ def _render_blocks(blocks, run_id: str) -> None:
 
 
 def _render_preview(report: ResearchReport, download: Callable[[], bytes], key: str) -> None:
-    st.text(report.title, width="stretch")
-    st.caption(report.scope)
-    st.caption(f"数据截止 {report.event_window[1]} · 运行 {report.run_id}")
+    st.subheader(report_title(report))
+    st.text(report_headline(report))
+    _render_blocks([report_header(report)], report.run_id)
     if report.descriptive:
         st.info("描述性观察。本次结果以所选参考交易日计算。")
     st.download_button(
@@ -73,9 +85,19 @@ def _render_preview(report: ResearchReport, download: Callable[[], bytes], key: 
         else:
             with st.expander(heading):
                 _render_blocks(blocks, report.run_id)
-                if heading.startswith("附录"):
+                if heading.startswith("附录一"):
+                    st.link_button(*METHOD_SOURCE)
+                if heading.startswith("附录二"):
                     for name, url in report.sources:
                         st.link_button(name, url)
+
+
+def _select_industry(report: ResearchReport) -> ResearchReport:
+    if len(report.outcomes) == 1:
+        return report
+    labels = {row["index_code"]: f"{row['index_name']}（{row['index_code']}）" for row in report.outcomes}
+    code = st.selectbox("报告行业", list(labels), format_func=labels.__getitem__, key=f"report_industry_{report.run_id}")
+    return report.for_industry(code)
 
 
 def render_report(
@@ -94,7 +116,8 @@ def render_report(
         st.error(f"报告暂不可用。{error}")
         return
 
-    _render_preview(report, lambda: render_docx(report), f"v0_report_{report.run_id}")
+    report = _select_industry(report)
+    _render_preview(report, lambda: archive_docx(report, DEMO_REPORT_ROOT), f"v0_report_{report.run_id}")
 
 
 def render_imported_reports(
@@ -139,6 +162,7 @@ def render_imported_reports(
         st.error(f"报告暂不可用。{error}")
         return
 
+    report = _select_industry(report)
     _render_preview(report, lambda: archive_imported_docx(report), f"m9_report_{report.run_id}")
     if selection != CURRENT:
         with st.expander("归档运行图表与逐日结果"):

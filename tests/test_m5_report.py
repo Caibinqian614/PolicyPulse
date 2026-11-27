@@ -8,6 +8,7 @@ from docx import Document
 
 from src.data.m1_snapshot import csv_bytes, sha256
 from src.data.policy_case import PolicyCase
+from src.report.presentation import METHOD_SOURCE
 from src.report.research_report import build_research_report
 from src.report.word_report import render_docx
 
@@ -81,15 +82,17 @@ class ReportTests(unittest.TestCase):
         )
         self.assertIn("+3.0000%", report.overview)
         document = Document(BytesIO(render_docx(report)))
+        self.assertEqual(document.paragraphs[0].text, "发布会测试对银行的影响")
         self.assertEqual(document.paragraphs[0].style.name, "Title")
-        summary = {cell.text: i for i, cell in enumerate(document.tables[0].rows[0].cells)}
-        self.assertEqual(document.tables[0].cell(1, summary["完整窗 CAR"]).text, "+3.0000%")
+        self.assertEqual(document.tables[0].cell(1, 1).text, "+3.0000%")
+        self.assertIn("完整窗口 CAR +3.0000%", "\n".join(p.text for p in document.paragraphs))
         daily = next(table for table in document.tables if table.cell(0, 1).text == "交易日")
-        self.assertEqual(daily.cell(2, 5).text, "+2.0000%")
+        headers = [cell.text for cell in daily.rows[0].cells]
+        self.assertEqual(daily.cell(2, headers.index("AR")).text, "+2.0000%")
         self.assertIn("隔离验收样例", document.sections[0].header.paragraphs[0].text)
         self.assertIn("P019", "\n".join(paragraph.text for paragraph in document.paragraphs))
         urls = {link.target_ref for link in document.part.rels.values() if link.is_external}
-        self.assertEqual(urls, {url for _, url in report.sources})
+        self.assertEqual(urls, {url for _, url in (*report.sources, METHOD_SOURCE)})
 
     def test_old_reviews_and_demo_runs_cannot_export(self):
         stale = copy.deepcopy(self.analysis)

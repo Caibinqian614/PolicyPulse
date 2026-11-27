@@ -11,25 +11,39 @@ from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.shared import Mm, Pt, RGBColor
 
 from src.report.chart_image import chart_image
-from src.report.presentation import Charts, Metadata, Table, report_sections
+from src.report.presentation import Charts, Metadata, METHOD_SOURCE, Table, chart_notes, report_header, report_headline, report_sections, report_title
 from src.report.research_report import IMPORTED_TEMPLATE_VERSION, ResearchReport
 
 
 def render_docx(report: ResearchReport) -> bytes:
     document = Document()
     _style_document(document, report)
-    document.core_properties.title = "PolicyPulse 政策影响研究报告"
+    document.core_properties.title = report_title(report) if len(report.outcomes) == 1 else f"{report.title} · 分行业报告"
     document.core_properties.subject = report.title
     document.core_properties.author = "PolicyPulse"
 
-    document.add_paragraph("PolicyPulse 政策影响研究报告", style="Title")
-    document.add_paragraph(report.title, style="Subtitle")
-    document.add_paragraph(report.scope)
-    document.add_paragraph(f"数据截止 {report.event_window[1]}  ·  生成于 {report.generated_at[:10]}")
-    if report.descriptive:
-        line = document.add_paragraph("描述性观察。以下使用所选参考交易日。")
-        line.runs[0].bold = True
+    for index, outcome in enumerate(report.outcomes):
+        if index:
+            document.add_page_break()
+        selected = report.for_industry(outcome["index_code"]) if len(report.outcomes) > 1 else report
+        _add_body(document, selected)
 
+    output = BytesIO()
+    document.save(output)
+    return output.getvalue()
+
+
+def _add_metadata(document, metadata: Metadata) -> None:
+    for label, value in metadata.rows:
+        paragraph = document.add_paragraph(style="Report Metadata")
+        paragraph.add_run(label + "　").bold = True
+        paragraph.add_run(value)
+
+
+def _add_body(document, report: ResearchReport) -> None:
+    document.add_paragraph(report_title(report), style="Title")
+    document.add_paragraph(report_headline(report), style="Subtitle")
+    _add_metadata(document, report_header(report))
     for heading, blocks in report_sections(report):
         document.add_heading(heading, level=1)
         previous_table = False
@@ -41,36 +55,24 @@ def render_docx(report: ResearchReport) -> bytes:
                     spacer.paragraph_format.line_spacing = Pt(3)
                 _add_table(document, block.headings, block.rows, block.widths, numeric_start=block.numeric_start)
             elif isinstance(block, Charts):
-                caption = "累计实际收益 · 每日 AR 与 CAR"
-                if block.breadth:
-                    caption += " · 逐日个股涨跌家数"
-                paragraph = document.add_paragraph(caption)
-                paragraph.paragraph_format.keep_with_next = True
-                paragraph.paragraph_format.space_before = Pt(6)
                 document.add_picture(chart_image(block), width=Mm(169))
+                for note in chart_notes(block):
+                    document.add_paragraph(note, style="Report Metadata")
             elif isinstance(block, tuple):
                 document.add_heading(block[0], level=block[1])
             elif isinstance(block, Metadata):
-                for label, value in block.rows:
-                    paragraph = document.add_paragraph(style="Report Metadata")
-                    paragraph.add_run(label + "　").bold = True
-                    paragraph.add_run(value)
+                _add_metadata(document, block)
             else:
                 document.add_paragraph(block)
             previous_table = isinstance(block, Table)
 
     document.add_heading("原始来源链接", level=2)
-    for index, (name, url) in enumerate(report.sources):
+    for index, (name, url) in enumerate((*report.sources, METHOD_SOURCE)):
         if index % 2 == 0:
             paragraph = document.add_paragraph(style="Report Metadata")
         else:
             paragraph.add_run("　·　")
         _add_source_link(paragraph, name, url)
-
-    output = BytesIO()
-    document.save(output)
-    return output.getvalue()
-
 
 def _style_document(document, report: ResearchReport) -> None:
     section = document.sections[0]

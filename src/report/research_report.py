@@ -1,6 +1,6 @@
 """Build a report from the selected event-study run and its precise review inputs."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from math import isclose
 from pathlib import Path
@@ -9,14 +9,14 @@ from config.settings import APP_VERSION, ESTIMATION_WINDOW, INDUSTRY_TAXONOMY, M
 from src.data.imported_market import parse_index_bars
 from src.data.market_snapshot import MarketSnapshot, read_market_snapshot
 from src.data.policy_case import PolicyCase
-from src.market.event_study import summarize_window
+from src.market.event_study import CAR_EPSILON, summarize_window
 from src.market.index_diagnostics import calculate_index_diagnostics, historical_percentile
 from src.services.policy_analysis import reviewed_industry_handoff
 from src.services.research_workspace import read_daily_rows
 
 
-TEMPLATE_VERSION = "v0-report-2"
-IMPORTED_TEMPLATE_VERSION = "m9-report-2"
+TEMPLATE_VERSION = "v0-report-3"
+IMPORTED_TEMPLATE_VERSION = "m9-report-3"
 DIRECTIONS = {"positive": "正向", "negative": "负向", "mixed": "混合", "unclear": "不明确"}
 RELATIONSHIPS = {"direct": "直接", "indirect": "间接"}
 STATUS = {
@@ -54,6 +54,27 @@ class ResearchReport:
     publication_label: str = ""
     reference_dates: tuple[str, ...] = ()
     reference_runs: dict = field(default_factory=dict)
+    market_coverage: dict = field(default_factory=dict)
+    material_id: str = ""
+    material_source: str = ""
+    export_id: str = ""
+    export_filename: str = ""
+    selected_industry: str = ""
+
+    def for_industry(self, code: str) -> "ResearchReport":
+        outcomes = [row for row in self.outcomes if row["index_code"] == code]
+        if not outcomes:
+            raise ValueError("所选行业不属于此报告运行。")
+        other_codes = set(self.inputs["industry_codes"]) - {code}
+        sources = [(label, url) for label, url in self.sources
+                   if not any(label.endswith(f"（{other}）") for other in other_codes)]
+        return replace(
+            self, outcomes=outcomes,
+            daily_rows=[row for row in self.daily_rows if row["index_code"] == code],
+            hypotheses=[row for row in self.hypotheses if row["industry_code"] == code],
+            sources=sources,
+            selected_industry=code,
+        )
 
     @property
     def descriptive(self) -> bool:
@@ -61,12 +82,13 @@ class ResearchReport:
 
     @property
     def file_name(self) -> str:
+        sector = f"_{self.selected_industry}" if self.selected_industry and len(self.inputs["industry_codes"]) > 1 else ""
         if self.template_version == IMPORTED_TEMPLATE_VERSION:
             left, right = self.inputs["event_window"]
             window = f"m{abs(left)}_p{right}"
-            return f"{self.inputs['event_id']}_{self.run_id}_{window}_report.docx"
+            return f"{self.inputs['event_id']}_{self.run_id}{sector}_{window}_report.docx"
         prefix = "PolicyPulse_隔离验收样例" if self.sample else "PolicyPulse"
-        return f"{prefix}_{self.inputs['event_date']}_{self.run_id}.docx"
+        return f"{prefix}_{self.inputs['event_date']}_{self.run_id}{sector}.docx"
 
     @property
     def scope(self) -> str:
@@ -153,6 +175,16 @@ def build_research_report(
         url = manifest["sources"][f"{code}.json"]["url"]
         sources.append((f"{meta['provider']} · {meta['index_name']}（{code}）", url))
     report = assemble_report(case, analysis, folder, result, sources, sample=sample)
+    coverage = {
+        code: {"expected": meta["required_rows"], "observed": meta["required_rows"] - meta["missing_required"],
+               "duplicates": meta["duplicate_dates"]}
+        for code, meta in index_sources.items() if "required_rows" in meta
+    }
+    if coverage:
+        report = replace(report, market_coverage=coverage, extra_metadata=(
+            ("行情日期", f"{manifest['span_start']} 至 {manifest['span_end']}"),
+            ("交易日历", f"M1 归档日历 · {inputs['calendar_sha256']}"),
+        ))
     if snapshot_folder is not None:
         snapshot = read_market_snapshot(snapshot_folder, manifest)
         bars = {code: parse_index_bars(snapshot, code, (snapshot_folder / "raw" / f"{code}.json").read_bytes())
@@ -248,9 +280,9 @@ def assemble_report(
     stage = analysis["stage_runs"][-1]
     model = stage.get("returned_model") or stage.get("requested_model") or "未记录"
 
-    if template_version == IMPORTED_TEMPLATE_VERSION:
-        for row in outcomes:
-            row["direction_comparison"] = _direction_comparison(row, hypotheses, inputs)
+    direction_inputs = {"analysis_mode": "standard", "car_epsilon": CAR_EPSILON, **inputs}
+    for row in outcomes:
+        row["direction_comparison"] = _direction_comparison(row, hypotheses, direction_inputs)
 
     return ResearchReport(
         title=case.title, run_id=result["run_id"], inputs=inputs, event_window=window,
@@ -258,6 +290,7 @@ def assemble_report(
         policy_tools=analysis["extraction"]["policy_tools"], hypotheses=hypotheses,
         outcomes=outcomes, daily_rows=daily_rows, sources=sources, model=model, sample=sample,
         template_version=template_version, pages=case.pages, source_note=source_note, extra_metadata=extra_metadata,
+        material_id=case.doc_id, material_source=case.source_url,
         policy_context={key: analysis["extraction"].get(key, [])
                         for key in ("policy_objectives", "target_entities", "conditions", "uncertainties")},
     )
@@ -274,11 +307,15 @@ def report_metadata(report: ResearchReport) -> list[tuple[str, str]]:
         ),
         ("申万分类", INDUSTRY_TAXONOMY),
         ("模型", report.model),
+        *((("模型阶段", "、".join(map(str, inputs["policy_stage_ids"]))),) if inputs.get("policy_stage_ids") else ()),
         ("政策分析", inputs["policy_analysis_id"]),
-        ("人工复核", "、".join(map(str, inputs["policy_review_ids"]))),
+        ("人工复核", "、".join(str(item["review_id"]) for item in report.hypotheses)),
         ("行情快照", inputs["snapshot_id"]),
         ("量化运行", report.run_id),
         ("版本", f"PolicyPulse {APP_VERSION} · {report.template_version} · {inputs['algorithm_version']}"),
         *report.extra_metadata,
         ("生成时间", report.generated_at),
+        *((
+            ("导出编号", report.export_id), ("导出文件", report.export_filename), ("文件校验", "SHA-256 见同批导出清单"),
+        ) if report.export_id else ()),
     ]

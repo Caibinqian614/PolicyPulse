@@ -24,6 +24,7 @@ from src.services.stock_study import read_stock_study
 
 
 REPORT_ROOT = IMPORTED_EXPORT_ROOT.parent.parent / "v02_m9" / "reports"
+DEMO_REPORT_ROOT = REPORT_ROOT.parents[1] / "v0_m5" / "reports"
 
 
 def _archived_review(store: PolicyStore, case: PolicyCase, inputs: dict) -> dict:
@@ -105,10 +106,6 @@ def build_imported_report(
     stages = analysis["stage_runs"]
     versions = "、".join(dict.fromkeys(str(row["prompt_version"]) for row in stages))
     dictionary = "、".join(dict.fromkeys(str(row["dictionary_version"]) for row in stages))
-    scope = " / ".join(
-        f"{IMPORTED_INDUSTRIES.get(code, '沪深 300')} {item['observed']}/{item['expected']} 日"
-        for code, item in inputs["coverage"].items()
-    )
     report_mode_is_descriptive = inputs['analysis_mode'] == 'descriptive'
     extra = (
         ("政策材料版本", case.doc_id),
@@ -117,7 +114,6 @@ def build_imported_report(
         ("事件日期置信度", "低" if report_mode_is_descriptive else "高"),
         ("交易日历", inputs["calendar_version"]),
         ("提示词与行业字典", f"{versions} · {dictionary}"),
-        ("行情覆盖", scope),
         ("行情日期", f"{market.trading_dates[0]} 至 {market.trading_dates[-1]}"),
     )
     report = assemble_report(
@@ -146,7 +142,8 @@ def build_imported_report(
     candidates = tuple(event["candidate_dates"])
     reference_runs = _alternate_references(case, report, candidates, market_root, output_root)
     return replace(report, publication_label=publication_label(event), reference_dates=candidates,
-                   reference_runs=reference_runs)
+                   reference_runs=reference_runs, material_source=case.source_url or imported.source_name,
+                   market_coverage=inputs["coverage"])
 
 
 def _alternate_references(
@@ -172,7 +169,9 @@ def _alternate_references(
             details = {}
             for code in inputs["industry_codes"]:
                 daily = read_daily_rows(output_root / result["run_id"], result, code)
-                details[code] = summarize_window([row for row in daily if int(row["relative_day"]) >= 0])
+                main = [row for row in daily if int(row["relative_day"]) >= 0]
+                details[code] = {**summarize_window(main),
+                                 "dates": (main[0]["trade_date"], main[-1]["trade_date"])}
             comparable[date] = {"run_id": result["run_id"], "snapshot_id": other["snapshot_id"], "industries": details}
             remaining.remove(date)
             if not remaining:
@@ -183,13 +182,21 @@ def _alternate_references(
 
 
 def archive_imported_docx(report: ResearchReport, root: Path = REPORT_ROOT) -> bytes:
-    current = replace(report, generated_at=datetime.now(CHINA_TIME).isoformat(timespec="seconds"))
+    return archive_docx(report, root)
+
+
+def archive_docx(report: ResearchReport, root: Path) -> bytes:
+    imported = report.template_version == IMPORTED_TEMPLATE_VERSION
+    report_id = ("m9-report-" if imported else "v0-report-") + uuid4().hex[:20]
+    current = replace(report, export_id=report_id, export_filename=report.file_name,
+                      generated_at=datetime.now(CHINA_TIME).isoformat(timespec="seconds"))
     body = render_docx(current)
-    report_id = "m9-report-" + uuid4().hex[:20]
     manifest = {
         "report_id": report_id, "run_id": report.run_id, "event_id": report.inputs["event_id"],
-        "document_version": report.inputs["document_version"], "snapshot_id": report.inputs["snapshot_id"],
+        "document_version": report.material_id, "snapshot_id": report.inputs["snapshot_id"],
         "policy_review_ids": report.inputs["policy_review_ids"], "event_window": report.inputs["event_window"],
+        "report_industry_codes": [row["index_code"] for row in report.outcomes],
+        "report_policy_review_ids": [row["review_id"] for row in report.hypotheses],
         "stock_snapshot_ids": {row["index_code"]: row["stocks"]["snapshot_id"]
                                for row in report.outcomes if "stocks" in row},
         "reference_run_ids": {date: ref["run_id"] for date, ref in report.reference_runs.items()},
