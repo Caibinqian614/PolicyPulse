@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from datetime import date
 from importlib.metadata import version
@@ -13,7 +14,7 @@ from src.data.imported_market import BENCHMARK, MARKET_ROOT, load_or_fetch_marke
 from src.data.m1_snapshot import json_bytes, sha256
 from src.data.policy_case import PolicyCase
 from src.data.policy_store import PolicyStore, canonical_json, utc_now
-from src.market.event_study import CAR_EPSILON, DATE_RULE_VERSION, MIN_OBSERVATIONS, MODEL_VERSION
+from src.market.event_study import CAR_EPSILON, DATE_RULE_VERSION, MIN_OBSERVATIONS, MODEL_VERSION, study_quality
 from src.market.index_diagnostics import calculate_index_diagnostics
 from src.market.trading_calendar import CALENDARS, required_trading_dates, resolve_published_event
 from src.policy.schemas import IMPORTED_INDUSTRIES
@@ -104,7 +105,7 @@ def _selection(handoff: dict, event: dict, reference: str, window: tuple[int, in
 def run_imported_study(
     store: PolicyStore, case: PolicyCase, reference: str, window: tuple[int, int],
     codes: list[str], root: Path = MARKET_ROOT, output: Path = IMPORTED_EXPORT_ROOT,
-    *, refresh: bool = False,
+    *, refresh: bool = False, on_market_fallback: Callable[[str], None] | None = None,
 ) -> tuple[Path, dict]:
     if case.snapshot_id is not None:
         raise ValueError("当前入口用于已导入的政策案例。")
@@ -116,9 +117,11 @@ def run_imported_study(
     if not event or event["calendar_version"] not in CALENDARS or reference not in event["candidate_dates"]:
         raise ValueError("请使用当前版本已核定的事件日。")
     calendar_version = event["calendar_version"]
-    calendar = required_trading_dates(date.fromisoformat(reference), window, calendar_version)
+    event_date = date.fromisoformat(reference)
+    calendar = required_trading_dates(event_date, window, calendar_version)
     snapshot = load_or_fetch_market(
         handoff["industry_codes"], calendar, root, refresh=refresh, calendar_version=calendar_version,
+        event_date=event_date, event_window=window, on_fallback=on_market_fallback,
     )
     manifest = snapshot.manifest
     inputs = {
@@ -164,7 +167,7 @@ def load_index_diagnostics(inputs: dict, summary: dict, daily: list[dict], root:
 
 
 def _run_folders(output: Path) -> list[Path]:
-    return sorted(output.glob("m8-*"), key=lambda item: item.stat().st_mtime_ns, reverse=True)
+    return sorted(output.glob("m8-*"), key=lambda item: (item.stat().st_mtime_ns, item.name), reverse=True)
 
 
 def _belongs_to_case(result: dict, case: PolicyCase) -> bool:
@@ -202,11 +205,15 @@ def find_imported_run(
     handoff: dict, event: dict, reference: str, window: tuple[int, int], output: Path = IMPORTED_EXPORT_ROOT,
 ) -> tuple[Path, dict] | None:
     fields = _selection(handoff, event, reference, window)
+    selected = None
+    best_quality = None
     for folder in _run_folders(output):
         try:
             result = _read_run(folder)
             if all(result["inputs"].get(key) == value for key, value in fields.items()):
-                return folder, result
+                quality = study_quality(result["industries"])
+                if best_quality is None or quality > best_quality:
+                    selected, best_quality = (folder, result), quality
         except (OSError, ValueError, KeyError, TypeError):
             continue
-    return None
+    return selected

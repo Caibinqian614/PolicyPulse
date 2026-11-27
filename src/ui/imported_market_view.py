@@ -114,7 +114,10 @@ def render_imported_market(
         format_func=lambda code: f"{IMPORTED_INDUSTRIES[code]} {code}",
         key=f"m8_codes_{revision}_{'_'.join(codes)}",
     )
-    refresh = st.checkbox("重新获取行情", key=f"m8_refresh_{revision}")
+    refresh = st.checkbox(
+        "重新获取行情", key=f"m8_refresh_{revision}",
+        help="新取行情影响事件窗口计算时，系统会优先复用可计算性更好的历史快照。",
+    )
     run = st.button("运行市场分析", key=f"m8_run_{revision}", disabled=not selected or not covered, type="primary")
     if not selected or not covered:
         return None
@@ -122,7 +125,10 @@ def render_imported_market(
         handoff = reviewed_industry_handoff(analysis, case, selected)
         if run:
             with st.spinner("正在校验日线并计算市场反应…"):
-                saved = run_imported_study(store, case, reference, window, selected, root, output, refresh=refresh)
+                saved = run_imported_study(
+                    store, case, reference, window, selected, root, output,
+                    refresh=refresh, on_market_fallback=st.warning,
+                )
         else:
             saved = find_imported_run(handoff, event, reference, window, output)
         if saved is None:
@@ -146,8 +152,9 @@ def render_imported_market(
                 st.link_button(f"{label} · {code}", url)
             for year, url in result["inputs"]["calendar_sources"].items():
                 st.link_button(f"上交所 {year} 年休市安排", url)
-        if result["status"] != "complete":
-            st.warning("部分行情或估计样本不足。逐日结果保留可计算的观测，缺失窗口的 CAR 留空。")
+        if result["status"] != "complete" and len(result["industries"]) > 1:
+            ready = sum(row["status"] == "complete" for row in result["industries"])
+            st.warning(f"{ready} / {len(result['industries'])} 个行业已算出完整窗口 CAR。可切换行业查看明细。")
         render_market_result(folder, result, market_root=root)
         return saved
     except (OSError, RuntimeError, sqlite3.Error, ValueError, KeyError) as error:

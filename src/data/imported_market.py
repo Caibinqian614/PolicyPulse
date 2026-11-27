@@ -3,6 +3,7 @@
 import json
 import re
 import ssl
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, time
@@ -10,12 +11,12 @@ from math import isfinite
 from pathlib import Path
 from urllib.parse import urlencode
 
-from config.settings import MARKET_BENCHMARK
+from config.settings import EVENT_WINDOW, MARKET_BENCHMARK
 from src.data.artifacts import persist_artifacts
 from src.data.m1_snapshot import json_bytes, sha256
 from src.data.m1_sources import BENCHMARK_URL, SW_INTERMEDIATE_URL, SW_URL, fetch, source_prices, source_quote_rows
 from src.data.market_snapshot import MarketSnapshot
-from src.market.event_study import CHINA_TIME
+from src.market.event_study import CHINA_TIME, run_industry_study, study_quality
 from src.market.trading_calendar import CALENDAR_SOURCES, CALENDAR_VERSION
 from src.policy.schemas import IMPORTED_INDUSTRIES
 
@@ -144,9 +145,36 @@ def parse_index_bars(snapshot: MarketSnapshot, code: str, body: bytes) -> dict[d
     return bars
 
 
+def _cached_snapshots(root: Path, prefix: str, request: dict) -> Iterator[MarketSnapshot]:
+    folders = sorted(root.glob(prefix + "*"), key=lambda item: (item.stat().st_mtime_ns, item.name), reverse=True)
+    for folder in folders:
+        try:
+            snapshot = _read_snapshot(folder, prefix)
+            if snapshot.manifest["request"] == request and BENCHMARK in snapshot.prices:
+                yield snapshot
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+
+
+def _market_quality(
+    snapshot: MarketSnapshot, codes: list[str], event_date: date | None, event_window: tuple[int, int],
+) -> tuple[int, ...]:
+    if event_date is None:
+        return (sum(len(series) for series in snapshot.prices.values()),)
+    benchmark = snapshot.prices[BENCHMARK]
+    return study_quality(
+        run_industry_study(
+            snapshot.trading_dates, event_date, snapshot.prices.get(code, {}), benchmark,
+            event_window=event_window,
+        )[0]
+        for code in codes
+    )
+
+
 def load_or_fetch_market(
     codes: list[str], calendar: tuple[date, ...], root: Path = MARKET_ROOT, *, refresh: bool = False,
-    calendar_version: str = CALENDAR_VERSION,
+    calendar_version: str = CALENDAR_VERSION, event_date: date | None = None,
+    event_window: tuple[int, int] = EVENT_WINDOW, on_fallback: Callable[[str], None] | None = None,
 ) -> MarketSnapshot:
     codes = sorted(set(codes))
     if not codes or not set(codes).issubset(IMPORTED_INDUSTRIES):
@@ -157,14 +185,13 @@ def load_or_fetch_market(
     request = _request_content(codes, calendar, calendar_version)
     prefix = f"m8-snapshot-{sha256(json_bytes(request))[:20]}-"
     snapshots = root / "snapshots"
-    if not refresh:
-        for folder in sorted(snapshots.glob(prefix + "*"), key=lambda item: item.stat().st_mtime_ns, reverse=True):
-            try:
-                data = _read_snapshot(folder, prefix)
-            except (OSError, ValueError, KeyError):
-                continue
-            if data.manifest["request"] == request:
-                return data
+
+    def rank(snapshot: MarketSnapshot) -> tuple[int, ...]:
+        return _market_quality(snapshot, codes, event_date, event_window)
+
+    previous = max(_cached_snapshots(snapshots, prefix, request), key=rank, default=None)
+    if previous is not None and not refresh:
+        return previous
 
     now = datetime.now(CHINA_TIME)
     if calendar[-1] > now.date() or (calendar[-1] == now.date() and now.time() < time(15)):
@@ -214,8 +241,16 @@ def load_or_fetch_market(
                 raw_files[f"{code}.json"] = raw
 
     if BENCHMARK in source_errors:
+        if previous is not None:
+            if on_fallback:
+                on_fallback("本次未能更新沪深 300 行情，已使用经校验的历史快照。")
+            return previous
         raise ValueError(f"沪深 300 基准行情不可用。{source_errors[BENCHMARK]}")
     if all(code in source_errors for code in codes):
+        if previous is not None:
+            if on_fallback:
+                on_fallback("本次未能更新所选行业行情，已使用经校验的历史快照。")
+            return previous
         raise ValueError("所选行业的行情均不可用。" + " ".join(source_errors.values()))
 
     files = {**raw_files, "closes.json": json_bytes(closes)}
@@ -229,4 +264,9 @@ def load_or_fetch_market(
     }
     manifest_bytes = json_bytes(manifest)
     folder = persist_artifacts(snapshots, prefix + sha256(manifest_bytes)[:20], {**files, "manifest.json": manifest_bytes})
-    return _read_snapshot(folder, prefix)
+    fetched = _read_snapshot(folder, prefix)
+    if previous is not None and rank(previous) > rank(fetched):
+        if on_fallback:
+            on_fallback("新取行情的可用性低于已有快照，已沿用可计算性更好的历史行情。")
+        return previous
+    return fetched

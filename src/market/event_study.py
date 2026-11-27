@@ -3,7 +3,7 @@
 from bisect import bisect_left, bisect_right
 from datetime import date, datetime, time, timedelta, timezone
 from math import fsum, isfinite
-from typing import Mapping
+from typing import Iterable, Mapping
 
 import numpy as np
 from statsmodels.regression.linear_model import OLS
@@ -162,6 +162,16 @@ def _compound(growth: float | None, period_return: float | None) -> float | None
     if growth is None or period_return is None:
         return None
     return growth * (1 + period_return)
+
+
+def study_quality(summaries: Iterable[dict]) -> tuple[int, int, int]:
+    """Rank studies by available CARs, event-day coverage and usable estimation pairs."""
+    rows = list(summaries)
+    return (
+        sum(row["status"] == "complete" for row in rows),
+        -sum(len(row["missing_event_dates"]) for row in rows),
+        sum(row["n_obs"] for row in rows),
+    )
 
 
 def summarize_window(rows: list[dict]) -> dict:

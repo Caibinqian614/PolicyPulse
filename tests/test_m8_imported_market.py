@@ -123,6 +123,41 @@ class ImportedStudyTests(unittest.TestCase):
         self.assertEqual(data, cached)
         fetch.assert_not_called()
 
+    def test_refresh_cannot_replace_calculable_window_with_more_but_incomplete_quotes(self):
+        window = (-1, 1)
+        calendar = required_trading_dates(self.event_day, window)
+        quotes = {day.strftime("%Y%m%d"): 100 + i * .2 + i % 3 for i, day in enumerate(calendar)}
+        gap_dates = [calendar[calendar.index(self.event_day) - offset].strftime("%Y%m%d") for offset in (20, 19, 18)]
+        industry = {day: 2 * price for day, price in quotes.items() if day not in gap_dates}
+
+        def public_fetch(url, context=None):
+            if url.endswith(".crt"):
+                return b"issuer"
+            if "indexCode=000300" in url:
+                return _quote_rows("000300", quotes.items())
+            return _quote_rows("801880", industry.items())
+
+        args = dict(event_date=self.event_day, event_window=window)
+        warning = Mock()
+        with (
+            patch("src.data.imported_market.fetch", side_effect=public_fetch),
+            patch("src.data.imported_market.ssl.create_default_context", return_value=Mock(verify_flags=0)),
+        ):
+            older = load_or_fetch_market(["801880"], calendar, self.root, **args)
+            # More total dates, but the missing T0 close blocks both T0 and T+1.
+            industry.update({day: 2 * price for day, price in quotes.items()})
+            del industry[self.event_day.strftime("%Y%m%d")]
+            refreshed = load_or_fetch_market(
+                ["801880"], calendar, self.root, refresh=True, on_fallback=warning, **args,
+            )
+        self.assertEqual(older, refreshed)
+        self.assertEqual(len(list((self.root / "snapshots").glob("m8-snapshot-*"))), 2)
+        warning.assert_called_once()
+        with patch("src.data.imported_market.fetch", side_effect=AssertionError("offline")) as fetch:
+            reused = load_or_fetch_market(["801880"], calendar, self.root, **args)
+        self.assertEqual(reused, older)
+        fetch.assert_not_called()
+
     def test_atomic_publication_recovers_from_transient_windows_denial(self):
         rename = Path.rename
         failed = False
@@ -173,6 +208,19 @@ class ImportedStudyTests(unittest.TestCase):
         handoff = reviewed_industry_handoff(self.analysis, self.case)
         self.assertEqual(find_imported_run(handoff, saved, "2025-01-08", (-1, 1), output), (folder, result))
         self.assertIsNone(find_imported_run({**handoff, "review_ids": [15]}, saved, "2025-01-08", (-1, 1), output))
+
+        broken_prices = {day: price for day, price in prices["801880"].items() if day != self.event_day}
+        broken = MarketSnapshot(
+            {**data.manifest, "snapshot_id": "m8-snapshot-missing-event-close"},
+            calendar, {**prices, "801880": broken_prices},
+        )
+        with (
+            patch("src.services.imported_study.load_case_analysis", return_value=self.analysis),
+            patch("src.services.imported_study.load_or_fetch_market", return_value=broken),
+        ):
+            _, blocked = run_imported_study(Mock(), self.case, "2025-01-08", (-1, 1), ["801880"], self.root, output)
+        self.assertEqual(blocked["status"], "blocked")
+        self.assertEqual(find_imported_run(handoff, saved, "2025-01-08", (-1, 1), output), (folder, result))
 
         new = save_market_event(self.case, "2025-01-08", "", "date", "仅知日期", self.root)
         self.assertNotEqual(new["event_revision"], saved["event_revision"])

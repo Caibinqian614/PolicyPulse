@@ -82,12 +82,19 @@ def render_market_result(
         f"事件日 {inputs['event_date']} · 运行 {result['run_id']} · "
         f"快照 {inputs['snapshot_id']} · 复核记录 {', '.join(map(str, inputs['policy_review_ids']))}"
     )
-    if summary["status"] != COMPLETE:
+    if summary["status"] == "incomplete_window":
+        missing = "、".join(summary["missing_event_dates"])
+        st.warning(
+            f"{summary['index_name']}在 {missing} 缺少可计算的行业或基准日收益。"
+            "计算需要当日和前一交易日的收盘点位。窗口 CAR 留空。"
+        )
+    elif summary["status"] == "insufficient_observations":
+        st.warning(f"{summary['index_name']}有 {summary['n_obs']} 个有效估计观测，"
+                   f"拟合需要至少 {inputs['minimum_observations']} 个。")
+    elif summary["status"] != COMPLETE:
         meaning = {
-            "insufficient_observations": "有效估计样本不足",
             "rank_deficient": "市场模型不满秩",
             "nonfinite_fit": "回归参数不可用",
-            "incomplete_window": "事件窗口存在缺数",
         }.get(summary["status"], summary["status"])
         st.warning(f"{summary['index_name']} · {meaning}。")
     metrics = st.columns(3)
