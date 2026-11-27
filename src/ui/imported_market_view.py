@@ -1,6 +1,6 @@
 """Market-response workspace for a reviewed imported policy."""
 
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 import sqlite3
 
@@ -10,7 +10,9 @@ from src.data.imported_cases import ImportedCase
 from src.data.imported_market import MARKET_ROOT
 from src.data.policy_case import PolicyCase
 from src.data.policy_store import PolicyStore
-from src.market.trading_calendar import CALENDAR_VERSION, EVENT_PRECISIONS, IMPORTED_WINDOWS, publication_label
+from src.market.trading_calendar import (
+    CALENDARS, CALENDAR_VERSION, EVENT_PRECISIONS, IMPORTED_WINDOWS, event_date_bounds, publication_label,
+)
 from src.policy.schemas import IMPORTED_INDUSTRIES
 from src.services.imported_study import (
     IMPORTED_EXPORT_ROOT, find_imported_run, load_market_event, run_imported_study, save_market_event,
@@ -50,7 +52,7 @@ def _event_controls(imported: ImportedCase, case: PolicyCase, root: Path) -> dic
 
     if st.session_state.pop(f"m8_event_saved_{case.event_id}", False):
         st.success("事件日依据已保存。")
-    if event and event["calendar_version"] != CALENDAR_VERSION:
+    if event and event["calendar_version"] not in CALENDARS:
         st.info("交易日历已更新，请重新保存事件日依据。")
         return None
     return event
@@ -67,6 +69,11 @@ def render_imported_market(
     except (OSError, sqlite3.Error, ValueError):
         st.error("无法读取本案例的事件日记录。请检查本地事件日数据库。")
         return None
+    calendar_version = event["calendar_version"] if event else CALENDAR_VERSION
+    ranges = {window: event_date_bounds(window, calendar_version) for window in IMPORTED_WINDOWS}
+    st.caption("可运行事件日（含估计期及完整事件窗） · " + " · ".join(
+        f"[{window[0]:+d},{window[1]:+d}] {left} 至 {right}" for window, (left, right) in ranges.items()
+    ))
     if event is None:
         st.info("核对并保存公开时间依据后，可确定候选事件日。政策正文与行业解读可继续查看。")
         return None
@@ -95,6 +102,12 @@ def render_imported_market(
         "事件窗口", IMPORTED_WINDOWS, format_func=lambda item: f"[{item[0]:+d},{item[1]:+d}]",
         key=f"m8_window_{revision}",
     )
+    left, right = ranges[window]
+    covered = left <= date.fromisoformat(reference) <= right
+    if not covered:
+        st.warning(f"参考日 {reference} 超出所选窗口的交易日历覆盖范围。可切换窗口或核对公开时间。")
+        if calendar_version != CALENDAR_VERSION:
+            st.caption("本事件日依据使用旧版日历。重新保存依据可采用当前版本。")
     codes = available["industry_codes"]
     selected = st.multiselect(
         "纳入本次运行的已确认行业", codes, default=codes,
@@ -102,8 +115,8 @@ def render_imported_market(
         key=f"m8_codes_{revision}_{'_'.join(codes)}",
     )
     refresh = st.checkbox("重新获取行情", key=f"m8_refresh_{revision}")
-    run = st.button("运行市场分析", key=f"m8_run_{revision}", disabled=not selected, type="primary")
-    if not selected:
+    run = st.button("运行市场分析", key=f"m8_run_{revision}", disabled=not selected or not covered, type="primary")
+    if not selected or not covered:
         return None
     try:
         handoff = reviewed_industry_handoff(analysis, case, selected)

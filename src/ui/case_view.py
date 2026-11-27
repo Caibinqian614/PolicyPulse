@@ -138,5 +138,7 @@ def render_imported_case(case: ImportedCase) -> None:
     st.text(f"已登记公开时间  {shown[case.time_precision]}")
     if case.time_evidence:
         st.text(f"时间依据  {case.time_evidence}")
+    if case.coverage_note:
+        st.warning(case.coverage_note)
     _clue(case.clue)
     _preview(case.segments)

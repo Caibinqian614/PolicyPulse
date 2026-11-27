@@ -10,7 +10,8 @@ from src.data.imported_market import _normalize_closes, load_or_fetch_market
 from src.data.market_snapshot import MarketSnapshot
 from src.data.policy_case import PolicyCase
 from src.market.trading_calendar import (
-    CALENDAR_VERSION, publication_label, required_trading_dates, resolve_published_event,
+    CALENDAR_VERSION, LEGACY_CALENDAR_VERSION, event_date_bounds, publication_label, required_trading_dates,
+    resolve_published_event,
 )
 from src.services.imported_study import find_imported_run, load_market_event, run_imported_study, save_market_event
 from src.services.policy_analysis import reviewed_industry_handoff
@@ -46,7 +47,22 @@ class TradingCalendarTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "超出"):
             resolve_published_event("2027-02-01", "", "date", "材料")
         with self.assertRaisesRegex(ValueError, "缺|不足"):
-            required_trading_dates(date(2024, 1, 2), (-1, 1))
+            required_trading_dates(date(2024, 1, 2), (-1, 1), LEGACY_CALENDAR_VERSION)
+
+    def test_extended_history_and_explicit_window_bounds(self):
+        event_day = date(2024, 3, 4)
+        dates = required_trading_dates(event_day, (-1, 1))
+        self.assertEqual((dates.index(event_day), len(dates)), (121, 123))
+        self.assertEqual(dates[0].year, 2023)
+        self.assertNotIn(date(2023, 9, 29), dates)
+        self.assertNotIn(date(2023, 10, 6), dates)
+        self.assertEqual(event_date_bounds((-5, 5))[1], date(2026, 12, 24))
+        with self.assertRaisesRegex(ValueError, "2026-12-24"):
+            required_trading_dates(date(2026, 12, 28), (-5, 5))
+        self.assertEqual(
+            required_trading_dates(date(2025, 1, 8), (-1, 1), LEGACY_CALENDAR_VERSION),
+            required_trading_dates(date(2025, 1, 8), (-1, 1)),
+        )
 
     def test_both_windows_include_previous_close(self):
         event_day = date(2025, 1, 8)

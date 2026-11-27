@@ -79,7 +79,18 @@ class PolicyImportTests(unittest.TestCase):
         with TemporaryDirectory(prefix=".m6-ocr-test-", dir=Path(__file__).resolve().parents[1]) as folder:
             db = Path(folder) / "cases.db"
             case_id, _ = save_imported_case(db, draft, title="混合 PDF", day="", clock="", evidence="")
-            self.assertEqual(load_imported_case(db, case_id).segments, draft.segments)
+            saved = load_imported_case(db, case_id)
+            self.assertEqual(saved.segments, draft.segments)
+            self.assertEqual(saved.unreadable_pages, (3,))
+            self.assertIn("第 3 页", saved.coverage_note)
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("ALTER TABLE imported_cases DROP COLUMN unreadable_pages")
+            legacy = load_imported_case(db, case_id)
+            self.assertIsNone(legacy.unreadable_pages)
+            self.assertIn("重新提取", legacy.coverage_note)
+            self.assertEqual(save_imported_case(db, draft, title="混合 PDF", day="", clock="", evidence=""),
+                             (case_id, False))
+            self.assertEqual(load_imported_case(db, case_id).unreadable_pages, (3,))
 
     def test_ocr_groups_adjacent_lines_and_rejects_missing_pages(self):
         lines = [{"text": "申 报 条 件", "top": 0, "bottom": 20},

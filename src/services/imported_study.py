@@ -15,7 +15,7 @@ from src.data.policy_case import PolicyCase
 from src.data.policy_store import PolicyStore, canonical_json, utc_now
 from src.market.event_study import CAR_EPSILON, DATE_RULE_VERSION, MIN_OBSERVATIONS, MODEL_VERSION
 from src.market.index_diagnostics import calculate_index_diagnostics
-from src.market.trading_calendar import CALENDAR_VERSION, required_trading_dates, resolve_published_event
+from src.market.trading_calendar import CALENDARS, required_trading_dates, resolve_published_event
 from src.policy.schemas import IMPORTED_INDUSTRIES
 from src.services.event_study_run import export_study
 from src.services.policy_analysis import reviewed_industry_handoff
@@ -93,7 +93,7 @@ def _selection(handoff: dict, event: dict, reference: str, window: tuple[int, in
         "event_date": reference,
         "event_window": list(window),
         "analysis_mode": event["mode"],
-        "calendar_version": CALENDAR_VERSION,
+        "calendar_version": event["calendar_version"],
         "event_date_rule": DATE_RULE_VERSION,
         "algorithm_version": MODEL_VERSION,
         "benchmark_code": BENCHMARK,
@@ -113,10 +113,13 @@ def run_imported_study(
         raise ValueError("请先完成本案例的行业复核。")
     handoff = reviewed_industry_handoff(analysis, case, codes)
     event = load_market_event(case, root)
-    if not event or event["calendar_version"] != CALENDAR_VERSION or reference not in event["candidate_dates"]:
+    if not event or event["calendar_version"] not in CALENDARS or reference not in event["candidate_dates"]:
         raise ValueError("请使用当前版本已核定的事件日。")
-    calendar = required_trading_dates(date.fromisoformat(reference), window)
-    snapshot = load_or_fetch_market(handoff["industry_codes"], calendar, root, refresh=refresh)
+    calendar_version = event["calendar_version"]
+    calendar = required_trading_dates(date.fromisoformat(reference), window, calendar_version)
+    snapshot = load_or_fetch_market(
+        handoff["industry_codes"], calendar, root, refresh=refresh, calendar_version=calendar_version,
+    )
     manifest = snapshot.manifest
     inputs = {
         **_selection(handoff, event, reference, window),

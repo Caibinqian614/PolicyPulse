@@ -57,6 +57,7 @@ class ResearchReport:
     market_coverage: dict = field(default_factory=dict)
     material_id: str = ""
     material_source: str = ""
+    material_coverage: str = ""
     export_id: str = ""
     export_filename: str = ""
     selected_industry: str = ""
@@ -290,7 +291,7 @@ def assemble_report(
         policy_tools=analysis["extraction"]["policy_tools"], hypotheses=hypotheses,
         outcomes=outcomes, daily_rows=daily_rows, sources=sources, model=model, sample=sample,
         template_version=template_version, pages=case.pages, source_note=source_note, extra_metadata=extra_metadata,
-        material_id=case.doc_id, material_source=case.source_url,
+        material_id=case.doc_id, material_source=case.source_url, material_coverage=case.coverage_note,
         policy_context={key: analysis["extraction"].get(key, [])
                         for key in ("policy_objectives", "target_entities", "conditions", "uncertainties")},
     )

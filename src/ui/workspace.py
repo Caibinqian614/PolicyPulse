@@ -3,9 +3,9 @@ from pathlib import Path
 
 import streamlit as st
 
-from config.settings import APP_NAME, APP_VERSION, CANDIDATE_EVENT_DATE, DEMO_CASE_TITLE
+from config.settings import APP_NAME, APP_VERSION, DEMO_CASE_TITLE
 from src.data.imported_cases import CASES_DB, ImportedCase, list_imported_cases, load_imported_case
-from src.data.m1_snapshot import load_active_snapshot, verify_snapshot
+from src.data.m1_snapshot import DATA_ROOT, load_active_snapshot, verify_snapshot
 from src.data.policy_case import PolicyCase, imported_policy_input, read_policy_case
 from src.data.policy_store import DB_PATH, IMPORTED_POLICY_DB, PolicyStore
 from src.services.event_study_run import EXPORT_ROOT
@@ -13,6 +13,7 @@ from src.services.research_workspace import load_case_analysis
 from src.ui.case_view import CASE_LIBRARY, DEMO_CASE, NEW_CASE, render_case_library, render_imported_case, render_new_case
 from src.ui.imported_market_view import render_imported_market
 from src.ui.market_view import render_market
+from src.ui.offline_demo_view import render_offline_demo
 from src.ui.policy_view import render_policy
 from src.ui.report_view import render_imported_reports, render_report
 
@@ -66,9 +67,9 @@ def render_workspace(
     st.title(APP_NAME)
     st.caption(f"A 股政策事件研究 · {APP_VERSION}")
 
-    labels = {
-        DEMO_CASE: "体验示例 · 2024-09-24 金融政策发布会", CASE_LIBRARY: "案例列表", NEW_CASE: "新建分析",
-    }
+    demo_label = ("体验示例 · 2024-09-24 金融政策发布会" if (DATA_ROOT / "latest.json").is_file()
+                  else "离线演示 · 金融支持工具模拟政策")
+    labels = {DEMO_CASE: demo_label, CASE_LIBRARY: "案例列表", NEW_CASE: "新建分析"}
     cases = []
     try:
         cases = list_imported_cases(cases_path)
@@ -148,20 +149,26 @@ def _render_demo_workspace(store_path: Path, output_root: Path) -> None:
     )
 
     case = manifest = snapshot_folder = None
+    offline_demo = False
     with case_tab:
-        st.header(DEMO_CASE_TITLE)
         try:
             snapshot_folder, manifest = load_active_snapshot()
             verify_snapshot(snapshot_folder, manifest)
             case = read_policy_case(snapshot_folder, manifest)
-        except FileNotFoundError:
-            st.caption(f"候选事件日 {CANDIDATE_EVENT_DATE.isoformat()}")
-            st.info("本地 M1 快照缺失。请执行 `python -m scripts.m1_data prepare`。")
+        except FileNotFoundError as error:
+            offline_demo = not (DATA_ROOT / "latest.json").exists()
+            if not offline_demo:
+                st.error(f"M1 快照文件缺失。{error}")
         except (OSError, KeyError, ValueError) as error:
             st.error(f"M1 快照未通过校验。{error}")
         else:
+            st.header(DEMO_CASE_TITLE)
             if case_tab.open:
                 render_m1_snapshot(manifest, case)
+
+    if offline_demo:
+        render_offline_demo(case_tab, policy, market, report)
+        return
 
     analysis = store = None
     with policy:

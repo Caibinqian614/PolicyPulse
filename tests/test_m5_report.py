@@ -12,6 +12,7 @@ from src.data.policy_case import PolicyCase
 from src.report.presentation import METHOD_SOURCE
 from src.report.research_report import build_research_report
 from src.report.word_report import render_docx
+from src.services.offline_demo import run_offline_demo
 
 
 class ReportTests(unittest.TestCase):
@@ -100,6 +101,15 @@ class ReportTests(unittest.TestCase):
         self.assertIn("P019", "\n".join(paragraph.text for paragraph in document.paragraphs))
         urls = {link.target_ref for link in document.part.rels.values() if link.is_external}
         self.assertEqual(urls, {url for _, url in (*report.sources, METHOD_SOURCE)})
+
+    def test_clean_offline_demo_exports_a_clearly_marked_report(self):
+        _, result, report = run_offline_demo(["801780"], self.folder / "demo")
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(result["inputs"]["industry_selection"], "offline_demo")
+        document = Document(BytesIO(render_docx(report)))
+        text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+        self.assertIn("政策条款、行情和复核均为模拟样例", text)
+        self.assertIn("隔离验收样例", document.sections[0].header.paragraphs[0].text)
 
     def test_old_reviews_and_demo_runs_cannot_export(self):
         stale = copy.deepcopy(self.analysis)

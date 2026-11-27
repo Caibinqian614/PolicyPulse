@@ -1,9 +1,11 @@
 """Archive and restore the stock data associated with an M8 result."""
 
+from contextlib import closing
 from datetime import date
 import json
 from pathlib import Path
 import re
+import sqlite3
 
 from src.data.artifacts import persist_artifacts
 from src.data.imported_market import read_archived_market
@@ -15,6 +17,14 @@ from src.policy.schemas import IMPORTED_INDUSTRIES
 
 
 SOURCE_VERSION = "sw2021-tencent-hfq-1"
+_REPORT_BINDINGS = """
+CREATE TABLE IF NOT EXISTS report_stock_baselines (
+    run_id TEXT NOT NULL,
+    industry_code TEXT NOT NULL,
+    snapshot_id TEXT NOT NULL,
+    PRIMARY KEY (run_id, industry_code)
+)
+"""
 
 
 def _archive_path(root: Path, run_id: str, code: str) -> Path:
@@ -82,14 +92,61 @@ def _read_archive(folder: Path, request: dict, daily: list[dict], start_at_event
 
 def read_stock_study(
     result: dict, code: str, daily: list[dict], root: Path, *, start_at_event: bool = False,
+    snapshot_id: str | None = None,
 ) -> dict | None:
     parent = _archive_path(root, result["run_id"], code)
-    archives = list(parent.glob("stock-*"))
-    if not archives:
-        return None
+    if snapshot_id is None:
+        archives = [folder for folder in parent.glob("stock-*") if _stock_id(folder.name) and folder.is_dir()]
+        if not archives:
+            return None
+        folder = max(archives, key=lambda item: (item.stat().st_mtime_ns, item.name))
+    else:
+        if not _stock_id(snapshot_id):
+            raise ValueError("个股快照 ID 无效。")
+        folder = parent / snapshot_id
     request = _study_request(result, code, daily, root)
-    latest = max(archives, key=lambda folder: (folder.stat().st_mtime_ns, folder.name))
-    return _read_archive(latest, request, daily, start_at_event)
+    return _read_archive(folder, request, daily, start_at_event)
+
+
+def _stock_id(value: str) -> bool:
+    return re.fullmatch(r"stock-[0-9a-f]{20}", value) is not None
+
+
+def list_stock_snapshot_ids(root: Path, run_id: str, code: str) -> list[str]:
+    parent = _archive_path(root, run_id, code)
+    return sorted(folder.name for folder in parent.glob("stock-*") if _stock_id(folder.name) and folder.is_dir())
+
+
+def read_report_stock_study(
+    result: dict, code: str, daily: list[dict], root: Path, *, snapshot_id: str | None = None,
+) -> dict | None:
+    if snapshot_id is not None:
+        return read_stock_study(result, code, daily, root, start_at_event=True, snapshot_id=snapshot_id)
+
+    run_id = result["run_id"]
+    path = root / "report_stock_baselines.db"
+    lookup = "SELECT snapshot_id FROM report_stock_baselines WHERE run_id=? AND industry_code=?"
+    params = (run_id, code)
+    if path.exists():
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute(_REPORT_BINDINGS)
+            row = db.execute(lookup, params).fetchone()
+        if row:
+            return read_stock_study(result, code, daily, root, start_at_event=True, snapshot_id=row[0])
+
+    candidate = read_stock_study(result, code, daily, root, start_at_event=True)
+    if candidate is None:
+        return None
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(_REPORT_BINDINGS)
+        db.execute(
+            "INSERT INTO report_stock_baselines VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+            (*params, candidate["snapshot_id"]),
+        )
+        pinned = db.execute(lookup, params).fetchone()[0]
+    if pinned == candidate["snapshot_id"]:
+        return candidate
+    return read_stock_study(result, code, daily, root, start_at_event=True, snapshot_id=pinned)
 
 
 def run_stock_study(result: dict, code: str, daily: list[dict], root: Path) -> dict:

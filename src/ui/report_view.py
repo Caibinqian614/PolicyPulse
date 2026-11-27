@@ -17,6 +17,7 @@ from src.report.presentation import (
 )
 from src.report.research_report import ResearchReport, build_research_report
 from src.services.imported_study import list_imported_runs, load_imported_run
+from src.services.stock_study import list_stock_snapshot_ids
 from src.ui.market_view import _ar_chart, _car_chart, _returns_chart, render_market_result
 
 
@@ -92,12 +93,11 @@ def _render_preview(report: ResearchReport, download: Callable[[], bytes], key: 
                         st.link_button(name, url)
 
 
-def _select_industry(report: ResearchReport) -> ResearchReport:
-    if len(report.outcomes) == 1:
-        return report
-    labels = {row["index_code"]: f"{row['index_name']}（{row['index_code']}）" for row in report.outcomes}
-    code = st.selectbox("报告行业", list(labels), format_func=labels.__getitem__, key=f"report_industry_{report.run_id}")
-    return report.for_industry(code)
+def _industry_choice(rows: list[dict], run_id: str) -> str:
+    labels = {row["index_code"]: f"{row['index_name']}（{row['index_code']}）" for row in rows}
+    if len(labels) == 1:
+        return next(iter(labels))
+    return st.selectbox("报告行业", list(labels), format_func=labels.__getitem__, key=f"report_industry_{run_id}")
 
 
 def render_report(
@@ -116,7 +116,8 @@ def render_report(
         st.error(f"报告暂不可用。{error}")
         return
 
-    report = _select_industry(report)
+    if len(report.outcomes) > 1:
+        report = report.for_industry(_industry_choice(report.outcomes, report.run_id))
     _render_preview(report, lambda: archive_docx(report, DEMO_REPORT_ROOT), f"v0_report_{report.run_id}")
 
 
@@ -155,14 +156,23 @@ def render_imported_reports(
         st.caption("正在查看已归档运行。")
 
     try:
-        report = build_imported_report(imported, store, run_id)
-        if selection != CURRENT:
-            folder, result = load_imported_run(case, run_id)
+        folder, result = load_imported_run(case, run_id)
+        code = _industry_choice(result["industries"], run_id)
+        snapshots = list_stock_snapshot_ids(MARKET_ROOT, run_id, code)
+        stock_id = None
+        if snapshots:
+            stock_id = st.selectbox(
+                "报告个股快照", [None, *snapshots],
+                format_func=lambda value: value or "报告默认绑定", key=f"report_stock_{run_id}_{code}",
+                help="默认绑定在首次读取有效快照时建立。按导出清单中的快照 ID 选择历史版本。",
+            )
+        report = build_imported_report(imported, store, run_id, stock_snapshot_ids={code: stock_id} if stock_id else None)
     except (OSError, sqlite3.Error, KeyError, TypeError, ValueError) as error:
         st.error(f"报告暂不可用。{error}")
         return
 
-    report = _select_industry(report)
+    if len(report.outcomes) > 1:
+        report = report.for_industry(code)
     _render_preview(report, lambda: archive_imported_docx(report), f"m9_report_{report.run_id}")
     if selection != CURRENT:
         with st.expander("归档运行图表与逐日结果"):

@@ -70,10 +70,10 @@ def _normalize_closes(
     return prices, duplicates
 
 
-def _request_content(codes: list[str], calendar: tuple[date, ...]) -> dict:
+def _request_content(codes: list[str], calendar: tuple[date, ...], calendar_version: str) -> dict:
     return {
         "codes": sorted(codes),
-        "calendar_version": CALENDAR_VERSION,
+        "calendar_version": calendar_version,
         "source_version": SOURCE_VERSION,
         "sessions": [day.isoformat() for day in calendar],
     }
@@ -146,6 +146,7 @@ def parse_index_bars(snapshot: MarketSnapshot, code: str, body: bytes) -> dict[d
 
 def load_or_fetch_market(
     codes: list[str], calendar: tuple[date, ...], root: Path = MARKET_ROOT, *, refresh: bool = False,
+    calendar_version: str = CALENDAR_VERSION,
 ) -> MarketSnapshot:
     codes = sorted(set(codes))
     if not codes or not set(codes).issubset(IMPORTED_INDUSTRIES):
@@ -153,7 +154,7 @@ def load_or_fetch_market(
     if not calendar or tuple(sorted(set(calendar))) != calendar:
         raise ValueError("行情窗口需要唯一且升序的交易日历。")
 
-    request = _request_content(codes, calendar)
+    request = _request_content(codes, calendar, calendar_version)
     prefix = f"m8-snapshot-{sha256(json_bytes(request))[:20]}-"
     snapshots = root / "snapshots"
     if not refresh:

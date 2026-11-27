@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS imported_cases (
     time_precision TEXT NOT NULL,
     time_evidence TEXT NOT NULL,
     saved_at TEXT NOT NULL,
-    original BLOB NOT NULL
+    original BLOB NOT NULL,
+    unreadable_pages TEXT
 )
 """
 
@@ -51,6 +52,20 @@ class ImportedCase:
     published_at: str
     time_precision: str
     time_evidence: str
+    unreadable_pages: tuple[int, ...] | None = None
+
+    @property
+    def coverage_note(self) -> str:
+        if self.unreadable_pages:
+            pages = "、".join(map(str, self.unreadable_pages))
+            return f"第 {pages} 页未提取到文字。本案分析覆盖已提取的页面。"
+        if self.unreadable_pages is None and self.source_kind == "pdf":
+            return "此 PDF 归档早于缺页状态记录。请重新提取原件以核对正文覆盖。"
+        return ""
+
+
+def _has_page_coverage(conn: sqlite3.Connection) -> bool:
+    return any(row[1] == "unreadable_pages" for row in conn.execute("PRAGMA table_info(imported_cases)"))
 
 
 def _publication(day: str, clock: str) -> tuple[str, str, str]:
@@ -88,20 +103,30 @@ def save_imported_case(
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute(SCHEMA)
+        conn.execute("BEGIN IMMEDIATE")
+        if not _has_page_coverage(conn):
+            conn.execute("ALTER TABLE imported_cases ADD COLUMN unreadable_pages TEXT")
+        page_coverage = json.dumps(draft.unreadable_pages)
         inserted = conn.execute(
             """INSERT INTO imported_cases (
                 case_id, doc_id, title, content_sha256, raw_sha256, source_kind, source_name,
                 source_url, final_url, segments, publication_clue, published_date, published_at,
-                time_precision, time_evidence, saved_at, original
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                time_precision, time_evidence, saved_at, original, unreadable_pages
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(content_sha256) DO NOTHING""",
             (
                 case_id, doc_id, title, digest, raw_digest, draft.source_kind, draft.source_name,
                 draft.source_url, draft.final_url, serialized, json.dumps(asdict(draft.clue), ensure_ascii=False),
                 published_date, published_at, precision, evidence.strip(),
-                datetime.now(BEIJING).isoformat(timespec="seconds"), draft.raw,
+                datetime.now(BEIJING).isoformat(timespec="seconds"), draft.raw, page_coverage,
             ),
         ).rowcount == 1
+        if not inserted:
+            conn.execute(
+                "UPDATE imported_cases SET unreadable_pages=? "
+                "WHERE content_sha256=? AND raw_sha256=? AND unreadable_pages IS NULL",
+                (page_coverage, digest, raw_digest),
+            )
     return case_id, inserted
 
 
@@ -117,9 +142,10 @@ def load_imported_case(path: Path, case_id: str) -> ImportedCase | None:
         return None
     with closing(sqlite3.connect(path)) as conn:
         conn.row_factory = sqlite3.Row
+        coverage = "unreadable_pages" if _has_page_coverage(conn) else "NULL AS unreadable_pages"
         row = conn.execute(
-            """SELECT case_id, doc_id, title, source_kind, source_name, source_url, final_url,
-                segments, publication_clue, published_date, published_at, time_precision, time_evidence
+            f"""SELECT case_id, doc_id, title, source_kind, source_name, source_url, final_url,
+                segments, publication_clue, published_date, published_at, time_precision, time_evidence, {coverage}
                 FROM imported_cases WHERE case_id = ?""",
             (case_id,),
         ).fetchone()
@@ -128,4 +154,6 @@ def load_imported_case(path: Path, case_id: str) -> ImportedCase | None:
     fields = dict(row)
     fields["clue"] = PublicationClue(**json.loads(fields.pop("publication_clue")))
     fields["segments"] = tuple(Segment(**item) for item in json.loads(fields["segments"]))
+    if fields["unreadable_pages"] is not None:
+        fields["unreadable_pages"] = tuple(json.loads(fields["unreadable_pages"]))
     return ImportedCase(**fields)

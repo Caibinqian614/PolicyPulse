@@ -25,6 +25,8 @@ def _location(case: PolicyCase, paragraph_id: str) -> str:
 
 def render_policy(store: PolicyStore, case: PolicyCase, analysis: dict | None) -> dict | None:
     st.header("政策识别与复核")
+    if case.coverage_note:
+        st.warning(case.coverage_note)
     imported = case.snapshot_id is None
     if imported and analysis is None:
         st.caption("运行识别会向已配置的模型发送本案正文。")

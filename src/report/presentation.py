@@ -151,6 +151,7 @@ def report_header(report: ResearchReport) -> Metadata:
     return Metadata([
         ("研究对象", f"申万一级行业 · {_label(row)}"),
         ("政策材料", f"{report.title} · 出处 {report.material_source or '待核实'} · 发文机关及文号待核实"),
+        *([("正文覆盖", report.material_coverage)] if report.material_coverage else []),
         ("时间口径", f"{_time(report)} · {marker} {report.inputs['event_date']} · 生效或实施日期待核实"),
         ("行情范围", f"主窗 {_dates(row['main_window']['dates'])} · 完整窗 {_dates(row['full_window']['dates'])}"
          f" · {MARKET_BENCHMARK[0]}（{report.inputs['benchmark_code']}）"),

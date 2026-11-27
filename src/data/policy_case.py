@@ -17,6 +17,7 @@ class PolicyCase:
     source_url: str
     paragraphs: dict[str, str]
     pages: dict[str, int] = field(default_factory=dict)
+    coverage_note: str = ""
 
     @property
     def version_filters(self) -> dict:
@@ -31,6 +32,7 @@ def imported_policy_input(case: ImportedCase) -> PolicyCase:
         source_url=case.final_url,
         paragraphs={segment.paragraph_id: segment.text for segment in case.segments},
         pages={segment.paragraph_id: segment.page_no for segment in case.segments if segment.page_no is not None},
+        coverage_note=case.coverage_note,
     )
 
 

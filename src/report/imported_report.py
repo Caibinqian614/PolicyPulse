@@ -20,7 +20,7 @@ from src.report.word_report import render_docx
 from src.services.imported_study import IMPORTED_EXPORT_ROOT, list_imported_runs, load_imported_run, load_market_event
 from src.services.policy_analysis import review_view, reviewed_industry_handoff
 from src.services.research_workspace import read_daily_rows
-from src.services.stock_study import read_stock_study
+from src.services.stock_study import read_report_stock_study
 
 
 REPORT_ROOT = IMPORTED_EXPORT_ROOT.parent.parent / "v02_m9" / "reports"
@@ -57,10 +57,14 @@ def _archived_review(store: PolicyStore, case: PolicyCase, inputs: dict) -> dict
 def build_imported_report(
     imported: ImportedCase, store: PolicyStore, run_id: str,
     market_root: Path = MARKET_ROOT, output_root: Path = IMPORTED_EXPORT_ROOT,
+    *, stock_snapshot_ids: dict[str, str] | None = None,
 ) -> ResearchReport:
     case = imported_policy_input(imported)
     folder, result = load_imported_run(case, run_id, output_root)
     inputs = result["inputs"]
+    stock_snapshot_ids = stock_snapshot_ids or {}
+    if stock_snapshot_ids.keys() - set(inputs["industry_codes"]):
+        raise ValueError("个股快照需对应本次运行的行业。")
     event = load_market_event(case, market_root, revision=inputs["event_revision"])
     if (
         event is None or inputs["event_date"] not in event["candidate_dates"]
@@ -126,7 +130,7 @@ def build_imported_report(
         code = outcome["index_code"]
         daily = [row for row in report.daily_rows if row["index_code"] == code]
         try:
-            stock = read_stock_study(result, code, daily, market_root, start_at_event=True)
+            stock = read_report_stock_study(result, code, daily, market_root, snapshot_id=stock_snapshot_ids.get(code))
         except (OSError, KeyError, TypeError, ValueError):
             outcome["stock_status"] = "个股快照无法读取或校验失败。"
             continue

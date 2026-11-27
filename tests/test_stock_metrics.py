@@ -9,7 +9,7 @@ import xlrd
 
 from src.data.stock_market import read_adjusted_closes, read_historical_members
 from src.market.stock_diagnostics import calculate_stock_diagnostics
-from src.services.stock_study import read_stock_study, run_stock_study
+from src.services.stock_study import list_stock_snapshot_ids, read_report_stock_study, read_stock_study, run_stock_study
 
 
 SESSIONS = ("2025-01-07", "2025-01-08", "2025-01-09")
@@ -116,3 +116,30 @@ class StockMetricsTests(unittest.TestCase):
         self.assertEqual((report["window"]["count"], report["main"]["window"]["count"]), (1, 2))
         self.assertAlmostEqual(report["main"]["window"]["market_return"], .0404)
         self.assertEqual(report["main"]["window"]["beat_industry"], 1)
+
+    def test_report_snapshot_stays_pinned_after_new_quotes_and_supports_explicit_history(self):
+        result = {"run_id": "m8-0123456789abcdef"}
+        request = {"sessions": list(SESSIONS), "event_date": SESSIONS[1]}
+        rows = [dict(row, abnormal_return="0") for row in _study_rows()]
+        normalized = {"classification_updated_through": "2025-01-10", "quote_errors": [],
+                      "quotes": {"600030": {"name": "测试", "closes": dict.fromkeys(SESSIONS, 100)}}}
+        with (
+            TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as directory,
+            patch("src.services.stock_study._study_request", return_value=request),
+            patch("src.services.stock_study.collect_stock_market", return_value=(normalized, {})) as provider,
+        ):
+            root = Path(directory)
+            self.assertIsNone(read_report_stock_study(result, "801790", rows, root))
+            first = run_stock_study(result, "801790", rows, root)
+            self.assertEqual(read_report_stock_study(result, "801790", rows, root)["snapshot_id"], first["snapshot_id"])
+            normalized["quotes"]["600030"]["closes"][SESSIONS[-1]] = 110
+            second = run_stock_study(result, "801790", rows, root)
+            self.assertEqual(read_stock_study(result, "801790", rows, root)["snapshot_id"], second["snapshot_id"])
+            pinned = read_report_stock_study(result, "801790", rows, root)
+            switched = read_report_stock_study(result, "801790", rows, root, snapshot_id=second["snapshot_id"])
+            self.assertEqual(pinned["window"]["up"], 0)
+            self.assertEqual(switched["window"]["up"], 1)
+            self.assertEqual(read_report_stock_study(result, "801790", rows, root), pinned)
+            self.assertEqual(set(list_stock_snapshot_ids(root, result["run_id"], "801790")),
+                             {first["snapshot_id"], second["snapshot_id"]})
+            self.assertEqual(provider.call_count, 2)
