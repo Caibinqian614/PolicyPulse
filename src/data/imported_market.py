@@ -115,6 +115,10 @@ def read_archived_index_bars(snapshot: MarketSnapshot, code: str, root: Path = M
     body = (root / "snapshots" / snapshot.manifest["snapshot_id"] / name).read_bytes()
     if sha256(body) != digest:
         raise ValueError(f"行情快照文件 {name} 校验失败。")
+    return parse_index_bars(snapshot, code, body)
+
+
+def parse_index_bars(snapshot: MarketSnapshot, code: str, body: bytes) -> dict[date, IndexBar]:
     if code == BENCHMARK:
         day_field, high_field, low_field, amount_field = "tradeDate", "high", "low", "tradingValue"
     else:

@@ -147,13 +147,13 @@ def _render_demo_workspace(store_path: Path, output_root: Path) -> None:
         WORKSPACE_TABS, key=f"workspace_tab_{DEMO_CASE}", on_change="rerun",
     )
 
-    case = manifest = None
+    case = manifest = snapshot_folder = None
     with case_tab:
         st.header(DEMO_CASE_TITLE)
         try:
-            folder, manifest = load_active_snapshot()
-            verify_snapshot(folder, manifest)
-            case = read_policy_case(folder, manifest)
+            snapshot_folder, manifest = load_active_snapshot()
+            verify_snapshot(snapshot_folder, manifest)
+            case = read_policy_case(snapshot_folder, manifest)
         except FileNotFoundError:
             st.caption(f"候选事件日 {CANDIDATE_EVENT_DATE.isoformat()}")
             st.info("本地 M1 快照缺失。请执行 `python -m scripts.m1_data prepare`。")
@@ -185,4 +185,4 @@ def _render_demo_workspace(store_path: Path, output_root: Path) -> None:
                 st.error(f"行业复核记录未能读出。{error}")
 
     with report:
-        render_report(manifest, case, analysis, saved)
+        render_report(manifest, case, analysis, saved, snapshot_folder)

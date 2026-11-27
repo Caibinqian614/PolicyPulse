@@ -82,8 +82,10 @@ class ReportTests(unittest.TestCase):
         self.assertIn("+3.0000%", report.overview)
         document = Document(BytesIO(render_docx(report)))
         self.assertEqual(document.paragraphs[0].style.name, "Title")
-        self.assertEqual(document.tables[0].cell(1, 3).text, "+3.0000%")
-        self.assertEqual(document.tables[1].cell(2, 5).text, "+2.0000%")
+        summary = {cell.text: i for i, cell in enumerate(document.tables[0].rows[0].cells)}
+        self.assertEqual(document.tables[0].cell(1, summary["完整窗 CAR"]).text, "+3.0000%")
+        daily = next(table for table in document.tables if table.cell(0, 1).text == "交易日")
+        self.assertEqual(daily.cell(2, 5).text, "+2.0000%")
         self.assertIn("隔离验收样例", document.sections[0].header.paragraphs[0].text)
         self.assertIn("P019", "\n".join(paragraph.text for paragraph in document.paragraphs))
         urls = {link.target_ref for link in document.part.rels.values() if link.is_external}

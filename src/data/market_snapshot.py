@@ -4,6 +4,7 @@ import csv
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite
+from pathlib import Path
 
 from config.settings import DEMO_INDUSTRIES, MARKET_BENCHMARK
 from src.data.m1_snapshot import load_active_snapshot, verify_snapshot
@@ -18,6 +19,10 @@ class MarketSnapshot:
 
 def read_active_market_snapshot() -> MarketSnapshot:
     folder, manifest = load_active_snapshot()
+    return read_market_snapshot(folder, manifest)
+
+
+def read_market_snapshot(folder: Path, manifest: dict) -> MarketSnapshot:
     verify_snapshot(folder, manifest)
 
     with (folder / "trade_calendar.csv").open(encoding="utf-8", newline="") as stream:

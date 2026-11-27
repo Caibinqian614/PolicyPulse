@@ -9,6 +9,7 @@ from src.data.artifacts import persist_artifacts
 from src.data.imported_market import read_archived_market
 from src.data.m1_snapshot import json_bytes, sha256
 from src.data.stock_market import SW_CLASS_SOURCES, STOCK_QUOTE_URL, collect_stock_market
+from src.market.event_study import summarize_window
 from src.market.stock_diagnostics import calculate_stock_diagnostics
 from src.policy.schemas import IMPORTED_INDUSTRIES
 
@@ -42,7 +43,7 @@ def _study_request(result: dict, code: str, daily: list[dict], root: Path) -> di
     }
 
 
-def _read_archive(folder: Path, request: dict, daily: list[dict]) -> dict:
+def _read_archive(folder: Path, request: dict, daily: list[dict], start_at_event: bool = False) -> dict:
     content = (folder / "manifest.json").read_bytes()
     if folder.name != "stock-" + sha256(content)[:20]:
         raise ValueError("个股行情快照清单校验失败。")
@@ -60,23 +61,35 @@ def _read_archive(folder: Path, request: dict, daily: list[dict]) -> dict:
             normalized = json.loads(body)
     if normalized is None:
         raise ValueError("个股行情快照缺少规范化日线。")
-    return {
+    sessions = tuple(request["sessions"])
+    quotes = normalized["quotes"]
+    result = {
         "snapshot_id": folder.name,
         "classification_updated_through": normalized["classification_updated_through"],
         "sources": manifest["sources"],
         "quote_errors": normalized["quote_errors"],
-        **calculate_stock_diagnostics(normalized["quotes"], tuple(request["sessions"]), daily),
+        **calculate_stock_diagnostics(quotes, sessions, daily),
     }
+    if start_at_event:
+        start = next(index for index, row in enumerate(daily) if int(row["relative_day"]) == 0)
+        main = daily[start:]
+        returns = summarize_window(main)
+        last = {**main[-1], "cumulative_benchmark_return": returns["benchmark"],
+                "cumulative_actual_return": returns["actual"]}
+        result["main"] = calculate_stock_diagnostics(quotes, sessions[start:], [*main[:-1], last])
+    return result
 
 
-def read_stock_study(result: dict, code: str, daily: list[dict], root: Path) -> dict | None:
+def read_stock_study(
+    result: dict, code: str, daily: list[dict], root: Path, *, start_at_event: bool = False,
+) -> dict | None:
     parent = _archive_path(root, result["run_id"], code)
     archives = list(parent.glob("stock-*"))
     if not archives:
         return None
     request = _study_request(result, code, daily, root)
     latest = max(archives, key=lambda folder: (folder.stat().st_mtime_ns, folder.name))
-    return _read_archive(latest, request, daily)
+    return _read_archive(latest, request, daily, start_at_event)
 
 
 def run_stock_study(result: dict, code: str, daily: list[dict], root: Path) -> dict:

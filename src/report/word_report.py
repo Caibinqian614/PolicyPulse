@@ -10,125 +10,66 @@ from docx.oxml.ns import qn
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.shared import Mm, Pt, RGBColor
 
-from src.report.research_report import (
-    DIRECTIONS, IMPORTED_TEMPLATE_VERSION, LIMITATION, RELATIONSHIPS, STATUS, ResearchReport,
-    evidence_tags, format_coefficient, format_percent, report_metadata,
-)
+from src.report.chart_image import chart_image
+from src.report.presentation import Charts, Metadata, Table, report_sections
+from src.report.research_report import IMPORTED_TEMPLATE_VERSION, ResearchReport
 
 
 def render_docx(report: ResearchReport) -> bytes:
     document = Document()
     _style_document(document, report)
-    document.core_properties.title = "PolicyPulse 政策事件研究报告"
+    document.core_properties.title = "PolicyPulse 政策影响研究报告"
     document.core_properties.subject = report.title
     document.core_properties.author = "PolicyPulse"
 
-    document.add_paragraph("PolicyPulse 政策事件研究报告", style="Title")
+    document.add_paragraph("PolicyPulse 政策影响研究报告", style="Title")
     document.add_paragraph(report.title, style="Subtitle")
     document.add_paragraph(report.scope)
+    document.add_paragraph(f"数据截止 {report.event_window[1]}  ·  生成于 {report.generated_at[:10]}")
     if report.descriptive:
-        paragraph = document.add_paragraph("描述性观察。公开时间仅核实到日期，以下按所选参考交易日计算。")
-        paragraph.runs[0].bold = True
-    document.add_paragraph(report.overview)
+        line = document.add_paragraph("描述性观察。以下使用所选参考交易日。")
+        line.runs[0].bold = True
 
-    imported = report.template_version == IMPORTED_TEMPLATE_VERSION
-    if report.source_note:
-        document.add_paragraph(report.source_note)
-    if imported:
-        _add_policy_sections(document, report)
-    _add_market_sections(document, report)
-    if not imported:
-        _add_policy_sections(document, report)
+    for heading, blocks in report_sections(report):
+        document.add_heading(heading, level=1)
+        previous_table = False
+        for block in blocks:
+            if isinstance(block, Table):
+                if previous_table:
+                    spacer = document.add_paragraph()
+                    spacer.paragraph_format.space_after = Pt(0)
+                    spacer.paragraph_format.line_spacing = Pt(3)
+                _add_table(document, block.headings, block.rows, block.widths, numeric_start=block.numeric_start)
+            elif isinstance(block, Charts):
+                caption = "累计实际收益 · 每日 AR 与 CAR"
+                if block.breadth:
+                    caption += " · 逐日个股涨跌家数"
+                paragraph = document.add_paragraph(caption)
+                paragraph.paragraph_format.keep_with_next = True
+                paragraph.paragraph_format.space_before = Pt(6)
+                document.add_picture(chart_image(block), width=Mm(169))
+            elif isinstance(block, tuple):
+                document.add_heading(block[0], level=block[1])
+            elif isinstance(block, Metadata):
+                for label, value in block.rows:
+                    paragraph = document.add_paragraph(style="Report Metadata")
+                    paragraph.add_run(label + "　").bold = True
+                    paragraph.add_run(value)
+            else:
+                document.add_paragraph(block)
+            previous_table = isinstance(block, Table)
 
-    document.add_heading("来源与版本", level=1)
-    for name, url in report.sources:
-        paragraph = document.add_paragraph()
-        if imported:
-            paragraph.paragraph_format.keep_with_next = True
+    document.add_heading("原始来源链接", level=2)
+    for index, (name, url) in enumerate(report.sources):
+        if index % 2 == 0:
+            paragraph = document.add_paragraph(style="Report Metadata")
+        else:
+            paragraph.add_run("　·　")
         _add_source_link(paragraph, name, url)
-    metadata = report_metadata(report)
-    for index, (label, value) in enumerate(metadata):
-        paragraph = document.add_paragraph()
-        paragraph.paragraph_format.space_after = Pt(2)
-        if imported:
-            paragraph.paragraph_format.keep_with_next = index < len(metadata) - 1
-            paragraph.paragraph_format.line_spacing = 1.0
-        lead = paragraph.add_run(label + "  ")
-        lead.bold = True
-        lead.font.size = Pt(9.5)
-        paragraph.add_run(value).font.size = Pt(9.5)
 
     output = BytesIO()
     document.save(output)
     return output.getvalue()
-
-
-def _add_market_sections(document, report: ResearchReport) -> None:
-    document.add_heading("市场反应", level=1)
-    _add_table(document, (
-        "行业", "估计观测", "事件日 AR", "窗口 CAR", "窗口实际收益",
-    ), [
-        (
-            f"{row['index_name']} {row['index_code']}", str(row["n_obs"]),
-            format_percent(row["event_ar"]), format_percent(row["car"]),
-            format_percent(row["window_actual_return"]),
-        )
-        for row in report.outcomes
-    ], [36, 24, 34, 34, 44])
-
-    document.add_heading("逐日结果", level=2)
-    _add_table(document, ("行业", "交易日", "实际收益", "基准收益", "预期收益", "AR", "CAR"), [
-        (row["index_name"], row["trade_date"], *(
-            format_percent(row[key]) for key in (
-                "actual_return", "benchmark_return", "expected_return", "abnormal_return", "car",
-            )
-        ))
-        for row in report.daily_rows
-    ], [25, 29, 24, 24, 24, 23, 23], numeric_start=2)
-
-    if report.template_version == IMPORTED_TEMPLATE_VERSION:
-        document.add_heading("方向对照", level=2)
-        for row in report.outcomes:
-            document.add_paragraph(f"{row['index_name']}（{row['index_code']}） {row['direction_comparison']}。")
-        left, right = report.inputs["estimation_window"]
-        threshold = report.inputs["car_epsilon"] * 100
-        document.add_paragraph(f"估计窗口 [{left},{right}]。方向对照的接近零区间为 ±{threshold:.2f} 个百分点。")
-
-    document.add_heading("回归口径与限制", level=2)
-    paragraphs = []
-    for row in report.outcomes:
-        paragraphs.append(
-            f"{row['index_name']}（{STATUS.get(row['status'], row['status'])}）"
-            f"{row['estimation_start']} 至 {row['estimation_end']}，"
-            f"α {format_coefficient(row['alpha'])}，β {format_coefficient(row['beta'])}，"
-            f"R² {format_coefficient(row['r_squared'])}。"
-        )
-    for text in paragraphs:
-        document.add_paragraph(text)
-    document.add_paragraph(
-        "每日 AR 为行业实际收益与市场模型预期收益之差。窗口 CAR 为每日 AR 加总，"
-        "窗口实际收益按日复利。" + LIMITATION
-    )
-
-
-def _add_policy_sections(document, report: ResearchReport) -> None:
-    document.add_heading("政策依据与行业假设", level=1)
-    if report.policy_tools:
-        document.add_heading("模型提取的政策工具", level=2)
-        for fact in report.policy_tools:
-            document.add_paragraph(f"{fact['text']}（{evidence_tags(fact, report.pages)}）", style="List Bullet")
-    for item in report.hypotheses:
-        document.add_heading(f"{item['industry_name']} {item['industry_code']}", level=2)
-        decision = "修改后确认" if item["review_status"] == "edited" else "确认"
-        document.add_paragraph(
-            f"{item['hypothesis_id']} · {RELATIONSHIPS[item['relationship']]}影响 · "
-            f"{DIRECTIONS[item['direction']]} · {decision}（复核 {item['review_id']}，{item['reviewer']}）"
-        )
-        document.add_paragraph(item["mechanism"])
-        representative = item["evidence"][0]
-        document.add_paragraph(f"原文定位 {evidence_tags(item, report.pages)}。引文示例 “{representative['quote']}”")
-        if item["uncertainties"]:
-            document.add_paragraph("不确定性包括" + "、".join(u.rstrip("。") for u in item["uncertainties"]) + "。")
 
 
 def _style_document(document, report: ResearchReport) -> None:
@@ -139,7 +80,7 @@ def _style_document(document, report: ResearchReport) -> None:
     section.bottom_margin = Mm(19)
     section.left_margin = section.right_margin = Mm(19)
     for name, size in {
-        "Normal": 10.5, "Title": 22, "Subtitle": 12, "Heading 1": 14, "Heading 2": 11, "List Bullet": 10.5,
+        "Normal": 10.5, "Title": 22, "Subtitle": 12, "Heading 1": 14, "Heading 2": 11, "Heading 3": 10.5,
     }.items():
         style = document.styles[name]
         style.font.name = "Calibri"
@@ -147,7 +88,7 @@ def _style_document(document, report: ResearchReport) -> None:
         style.font.size = Pt(size)
         style.font.color.rgb = RGBColor.from_string("000000")
         style.paragraph_format.line_spacing = 1.22
-        if name in ("Normal", "List Bullet", "Subtitle"):
+        if name in ("Normal", "Subtitle"):
             style.paragraph_format.space_after = Pt(5)
         if name in ("Title", "Subtitle"):
             properties = style._element.get_or_add_pPr()
@@ -155,12 +96,23 @@ def _style_document(document, report: ResearchReport) -> None:
             if border is not None:
                 properties.remove(border)
     document.styles["Title"].font.bold = True
+    metadata = document.styles.add_style("Report Metadata", document.styles["Normal"].type)
+    metadata.base_style = document.styles["Normal"]
+    metadata.font.size = Pt(9)
+    metadata.paragraph_format.line_spacing = 1.04
+    metadata.paragraph_format.space_after = Pt(1)
     if report.template_version == IMPORTED_TEMPLATE_VERSION:
         document.styles["Subtitle"].font.italic = False
     if report.sample:
         header = section.header.paragraphs[0]
         header.alignment = WD_ALIGN_PARAGRAPH.RIGHT
         header.add_run("隔离验收样例").font.size = Pt(9)
+    footer = section.footer.paragraphs[0]
+    footer.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    footer.add_run("PolicyPulse   ").font.size = Pt(8)
+    field = OxmlElement("w:fldSimple")
+    field.set(qn("w:instr"), "PAGE")
+    footer._p.append(field)
 
 
 def _add_table(document, headings, rows, widths, *, numeric_start=1) -> None:

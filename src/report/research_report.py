@@ -5,14 +5,18 @@ from datetime import datetime, timedelta, timezone
 from math import isclose
 from pathlib import Path
 
-from config.settings import APP_VERSION, INDUSTRY_TAXONOMY, MARKET_BENCHMARK
+from config.settings import APP_VERSION, ESTIMATION_WINDOW, INDUSTRY_TAXONOMY, MARKET_BENCHMARK
+from src.data.imported_market import parse_index_bars
+from src.data.market_snapshot import MarketSnapshot, read_market_snapshot
 from src.data.policy_case import PolicyCase
+from src.market.event_study import summarize_window
+from src.market.index_diagnostics import calculate_index_diagnostics, historical_percentile
 from src.services.policy_analysis import reviewed_industry_handoff
 from src.services.research_workspace import read_daily_rows
 
 
-TEMPLATE_VERSION = "v0-report-1"
-IMPORTED_TEMPLATE_VERSION = "m9-report-1"
+TEMPLATE_VERSION = "v0-report-2"
+IMPORTED_TEMPLATE_VERSION = "m9-report-2"
 DIRECTIONS = {"positive": "正向", "negative": "负向", "mixed": "混合", "unclear": "不明确"}
 RELATIONSHIPS = {"direct": "直接", "indirect": "间接"}
 STATUS = {
@@ -46,6 +50,10 @@ class ResearchReport:
     pages: dict[str, int] = field(default_factory=dict)
     source_note: str = ""
     extra_metadata: tuple[tuple[str, str], ...] = ()
+    policy_context: dict = field(default_factory=dict)
+    publication_label: str = ""
+    reference_dates: tuple[str, ...] = ()
+    reference_runs: dict = field(default_factory=dict)
 
     @property
     def descriptive(self) -> bool:
@@ -113,7 +121,8 @@ def _direction_comparison(row: dict, hypotheses: list[dict], inputs: dict) -> st
 
 
 def build_research_report(
-    manifest: dict, case: PolicyCase, analysis: dict, folder: Path, result: dict, *, sample: bool = False
+    manifest: dict, case: PolicyCase, analysis: dict, folder: Path, result: dict, *, sample: bool = False,
+    snapshot_folder: Path | None = None,
 ) -> ResearchReport:
     inputs = result["inputs"]
     handoff = reviewed_industry_handoff(analysis, case, inputs["industry_codes"])
@@ -143,7 +152,34 @@ def build_research_report(
         meta = index_sources[code]
         url = manifest["sources"][f"{code}.json"]["url"]
         sources.append((f"{meta['provider']} · {meta['index_name']}（{code}）", url))
-    return assemble_report(case, analysis, folder, result, sources, sample=sample)
+    report = assemble_report(case, analysis, folder, result, sources, sample=sample)
+    if snapshot_folder is not None:
+        snapshot = read_market_snapshot(snapshot_folder, manifest)
+        bars = {code: parse_index_bars(snapshot, code, (snapshot_folder / "raw" / f"{code}.json").read_bytes())
+                for code in (*handoff["industry_codes"], inputs["benchmark_code"])}
+        add_index_context(report, snapshot, bars)
+    return report
+
+
+def _window_rows(daily: list[dict], start: int, end: int) -> dict:
+    rows = [row for row in daily if start <= int(row["relative_day"]) <= end]
+    return {
+        "offsets": (start, end),
+        "dates": (rows[0]["trade_date"], rows[-1]["trade_date"]) if rows else None,
+        **summarize_window(rows),
+    }
+
+
+def add_index_context(report: ResearchReport, snapshot: MarketSnapshot, bars: dict) -> None:
+    inputs = {"estimation_window": ESTIMATION_WINDOW, **report.inputs}
+    for outcome in report.outcomes:
+        code = outcome["index_code"]
+        daily = [row for row in report.daily_rows if row["index_code"] == code]
+        outcome["index_metrics"] = calculate_index_diagnostics(
+            snapshot, inputs, outcome, daily, {key: bars[key] for key in (code, inputs["benchmark_code"])},
+        )
+        main = outcome["main_window"]
+        outcome["main_history"] = historical_percentile(snapshot, inputs, outcome, main["offsets"], main["car"])
 
 
 def assemble_report(
@@ -161,6 +197,7 @@ def assemble_report(
     daily_rows = []
     outcomes = []
     window = None
+    left, right = inputs["event_window"]
     for code in inputs["industry_codes"]:
         daily = read_daily_rows(folder, result, code)
         summary = summaries[code]
@@ -179,7 +216,17 @@ def assemble_report(
         outcomes.append({
             **summary,
             "event_ar": event_day["abnormal_return"],
+            "event_return": event_day["actual_return"],
             "window_actual_return": daily[-1]["cumulative_actual_return"],
+            "main_window": _window_rows(daily, 0, right),
+            "full_window": _window_rows(daily, left, right),
+            "phases": [
+                (label, _window_rows(daily, start, end))
+                for label, start, end in (
+                    ("事件日前", left, -1), ("事件日", 0, 0), ("随后首个交易日", 1, 1),
+                    ("后续交易日", 2, max(5, right)),
+                )
+            ],
         })
         daily_rows.extend({"index_name": summary["index_name"], **row} for row in daily)
 
@@ -211,6 +258,8 @@ def assemble_report(
         policy_tools=analysis["extraction"]["policy_tools"], hypotheses=hypotheses,
         outcomes=outcomes, daily_rows=daily_rows, sources=sources, model=model, sample=sample,
         template_version=template_version, pages=case.pages, source_note=source_note, extra_metadata=extra_metadata,
+        policy_context={key: analysis["extraction"].get(key, [])
+                        for key in ("policy_objectives", "target_entities", "conditions", "uncertainties")},
     )
 
 

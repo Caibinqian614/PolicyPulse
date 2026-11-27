@@ -2,61 +2,85 @@
 
 from pathlib import Path
 import sqlite3
+from collections.abc import Callable
 
 import streamlit as st
+import plotly.graph_objects as go
 
 from src.data.imported_cases import ImportedCase
 from src.data.imported_market import MARKET_ROOT
 from src.data.policy_case import PolicyCase
 from src.data.policy_store import PolicyStore
 from src.report.imported_report import archive_imported_docx, build_imported_report
-from src.report.research_report import (
-    IMPORTED_TEMPLATE_VERSION, LIMITATION, ResearchReport, build_research_report, evidence_tags, format_percent,
-)
+from src.report.presentation import Charts, Metadata, Table, report_sections
+from src.report.research_report import ResearchReport, build_research_report
 from src.report.word_report import render_docx
 from src.services.imported_study import list_imported_runs, load_imported_run
-from src.ui.market_view import render_market_result
+from src.ui.market_view import _ar_chart, _car_chart, _returns_chart, render_market_result
 
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 CURRENT = "current"
 
 
-def _render_preview(report: ResearchReport) -> None:
-    imported = report.template_version == IMPORTED_TEMPLATE_VERSION
-    if imported:
-        st.text(report.title)
-    else:
-        st.subheader(report.title)
+def _render_blocks(blocks, run_id: str) -> None:
+    for block in blocks:
+        if isinstance(block, Table):
+            if block.rows:
+                st.table([dict(zip(block.headings, row)) for row in block.rows])
+        elif isinstance(block, Charts):
+            key = f"report_{run_id}_{block.code}"
+            left, right = st.columns(2)
+            with left:
+                st.caption("累计实际收益")
+                st.plotly_chart(_returns_chart(block.daily, block.name), key=f"{key}_actual")
+            with right:
+                st.caption("累计异常收益（CAR）")
+                st.plotly_chart(_car_chart(block.daily), key=f"{key}_car")
+            with st.expander("每日 AR 与个股分布"):
+                st.plotly_chart(_ar_chart(block.daily), key=f"{key}_ar")
+                if block.breadth:
+                    fig = go.Figure()
+                    dates = [row["trade_date"] for row in block.breadth]
+                    for field, label, color in (("up", "上涨", "#B95336"), ("down", "下跌", "#176B72"),
+                                                ("flat", "持平", "#64748B")):
+                        fig.add_bar(name=label, x=dates, y=[row[field] for row in block.breadth], marker_color=color)
+                    fig.update_layout(barmode="stack", height=250, yaxis_title="股票数", margin={"t": 15})
+                    st.plotly_chart(fig, key=f"{key}_breadth")
+        elif isinstance(block, tuple):
+            st.markdown(f"**{block[0]}**")
+        elif isinstance(block, Metadata):
+            for label, value in block.rows:
+                st.caption(f"{label}　{value}")
+        else:
+            st.text(block)
+
+
+def _render_preview(report: ResearchReport, download: Callable[[], bytes], key: str) -> None:
+    st.text(report.title, width="stretch")
     st.caption(report.scope)
+    st.caption(f"数据截止 {report.event_window[1]} · 运行 {report.run_id}")
     if report.descriptive:
         st.info("描述性观察。本次结果以所选参考交易日计算。")
-    st.write(report.overview)
-    rows = []
-    for row in report.outcomes:
-        item = {
-            "行业": f"{row['index_name']} {row['index_code']}",
-            "有效估计观测": row["n_obs"],
-            "事件日 AR": format_percent(row["event_ar"]),
-            "窗口 CAR": format_percent(row["car"]),
-            "窗口实际收益": format_percent(row["window_actual_return"]),
-        }
-        if imported:
-            item["方向对照"] = row["direction_comparison"]
-        rows.append(item)
-    st.table(rows)
-    st.caption(f"运行 {report.run_id} · 行情 {report.inputs['snapshot_id']} · 政策分析 {report.inputs['policy_analysis_id']}")
-    with st.expander("已复核假设与原文定位"):
-        for item in report.hypotheses:
-            st.text(f"{item['industry_name']} {item['industry_code']} · {item['hypothesis_id']}")
-            st.text(item["mechanism"])
-            st.caption(f"段落 {evidence_tags(item, report.pages)} · 复核 {item['review_id']}")
-    st.caption(LIMITATION)
+    st.download_button(
+        "下载研究报告（DOCX）", data=download, file_name=report.file_name,
+        mime=DOCX_MIME, key=key, on_click="ignore", type="primary",
+    )
+    for level, (heading, blocks) in enumerate(report_sections(report)):
+        if level == 0:
+            st.markdown(f"**{heading}**")
+            _render_blocks(blocks, report.run_id)
+        else:
+            with st.expander(heading):
+                _render_blocks(blocks, report.run_id)
+                if heading.startswith("附录"):
+                    for name, url in report.sources:
+                        st.link_button(name, url)
 
 
 def render_report(
     manifest: dict | None, case: PolicyCase | None, analysis: dict | None,
-    saved: tuple[Path, dict] | None,
+    saved: tuple[Path, dict] | None, snapshot_folder: Path | None = None,
 ) -> None:
     st.header("研究报告")
     if manifest is None or case is None or analysis is None or saved is None:
@@ -65,17 +89,12 @@ def render_report(
 
     folder, result = saved
     try:
-        report = build_research_report(manifest, case, analysis, folder, result)
-        document = render_docx(report)
+        report = build_research_report(manifest, case, analysis, folder, result, snapshot_folder=snapshot_folder)
     except (OSError, KeyError, TypeError, ValueError) as error:
         st.error(f"报告暂不可用。{error}")
         return
 
-    _render_preview(report)
-    st.download_button(
-        "下载研究报告（DOCX）", data=document, file_name=report.file_name,
-        mime=DOCX_MIME, key=f"v0_report_{report.run_id}", on_click="ignore", type="primary",
-    )
+    _render_preview(report, lambda: render_docx(report), f"v0_report_{report.run_id}")
 
 
 def render_imported_reports(
@@ -120,11 +139,7 @@ def render_imported_reports(
         st.error(f"报告暂不可用。{error}")
         return
 
-    _render_preview(report)
-    st.download_button(
-        "下载研究报告（DOCX）", data=lambda: archive_imported_docx(report), file_name=report.file_name,
-        mime=DOCX_MIME, key=f"m9_report_{report.run_id}", on_click="ignore", type="primary",
-    )
+    _render_preview(report, lambda: archive_imported_docx(report), f"m9_report_{report.run_id}")
     if selection != CURRENT:
         with st.expander("归档运行图表与逐日结果"):
             render_market_result(folder, result, widget_key=f"m9_history_{report.run_id}", market_root=MARKET_ROOT)

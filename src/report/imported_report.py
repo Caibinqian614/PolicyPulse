@@ -8,17 +8,19 @@ from uuid import uuid4
 
 from src.data.artifacts import persist_artifacts
 from src.data.imported_cases import ImportedCase
-from src.data.imported_market import MARKET_ROOT, read_archived_market
+from src.data.imported_market import MARKET_ROOT, read_archived_index_bars, read_archived_market
 from src.data.m1_snapshot import json_bytes, sha256
 from src.data.policy_case import PolicyCase, imported_policy_input
 from src.data.policy_store import PolicyStore
-from src.market.event_study import CHINA_TIME
-from src.market.trading_calendar import EVENT_PRECISIONS
+from src.market.event_study import CHINA_TIME, summarize_window
+from src.market.trading_calendar import EVENT_PRECISIONS, publication_label
 from src.policy.schemas import IMPORTED_INDUSTRIES, Evidence, validate_evidence
-from src.report.research_report import IMPORTED_TEMPLATE_VERSION, ResearchReport, assemble_report
+from src.report.research_report import IMPORTED_TEMPLATE_VERSION, ResearchReport, add_index_context, assemble_report
 from src.report.word_report import render_docx
-from src.services.imported_study import IMPORTED_EXPORT_ROOT, load_imported_run, load_market_event
+from src.services.imported_study import IMPORTED_EXPORT_ROOT, list_imported_runs, load_imported_run, load_market_event
 from src.services.policy_analysis import review_view, reviewed_industry_handoff
+from src.services.research_workspace import read_daily_rows
+from src.services.stock_study import read_stock_study
 
 
 REPORT_ROOT = IMPORTED_EXPORT_ROOT.parent.parent / "v02_m9" / "reports"
@@ -43,7 +45,10 @@ def _archived_review(store: PolicyStore, case: PolicyCase, inputs: dict) -> dict
         raise ValueError("归档复核记录与本次运行的行业不符。")
 
     relevant = [item["effective"] for item in analysis["hypotheses"] if item["review_id"] in selected]
-    for item in (*analysis["extraction"]["policy_tools"], *relevant):
+    extraction = analysis["extraction"]
+    facts = (item for key in ("policy_tools", "policy_objectives", "target_entities", "conditions")
+             for item in extraction.get(key, []))
+    for item in (*facts, *relevant):
         validate_evidence([Evidence.model_validate(ref) for ref in item["evidence"]], case)
     return analysis
 
@@ -115,10 +120,66 @@ def build_imported_report(
         ("行情覆盖", scope),
         ("行情日期", f"{market.trading_dates[0]} 至 {market.trading_dates[-1]}"),
     )
-    return assemble_report(
+    report = assemble_report(
         case, analysis, folder, result, sources,
         template_version=IMPORTED_TEMPLATE_VERSION, source_note=source_note, extra_metadata=extra,
     )
+    codes = (*inputs["industry_codes"], inputs["benchmark_code"])
+    add_index_context(report, market, {code: read_archived_index_bars(market, code, market_root) for code in codes})
+    for outcome in report.outcomes:
+        code = outcome["index_code"]
+        daily = [row for row in report.daily_rows if row["index_code"] == code]
+        try:
+            stock = read_stock_study(result, code, daily, market_root, start_at_event=True)
+        except (OSError, KeyError, TypeError, ValueError):
+            outcome["stock_status"] = "个股快照无法读取或校验失败。"
+            continue
+        if stock is None:
+            outcome["stock_status"] = "该运行尚无个股行情快照。"
+            continue
+        outcome["stocks"] = stock
+        for label, key in (("申万个股分类历史", "stock_classifications.xls"),
+                           ("申万行业代码表", "industry_codes.xls"), ("腾讯个股日线", "adjusted_stock_quotes")):
+            entry = (label, stock["sources"][key])
+            if entry not in report.sources:
+                report.sources.append(entry)
+    candidates = tuple(event["candidate_dates"])
+    reference_runs = _alternate_references(case, report, candidates, market_root, output_root)
+    return replace(report, publication_label=publication_label(event), reference_dates=candidates,
+                   reference_runs=reference_runs)
+
+
+def _alternate_references(
+    case: PolicyCase, report: ResearchReport, candidates: tuple[str, ...], market_root: Path, output_root: Path,
+) -> dict:
+    if len(candidates) < 2:
+        return {}
+    inputs = report.inputs
+    remaining = set(candidates) - {inputs["event_date"]}
+    fields = ("event_revision", "analysis_mode", "policy_analysis_id", "policy_review_ids", "industry_codes",
+              "event_window", "estimation_window", "benchmark_code", "algorithm_version", "calendar_version")
+    comparable = {}
+    for result in list_imported_runs(case, output_root):
+        other = result["inputs"]
+        date = other["event_date"]
+        if date not in remaining or any(other.get(key) != inputs.get(key) for key in fields):
+            continue
+        try:
+            snapshot = read_archived_market(other["snapshot_id"], market_root)
+            if (other["prices_sha256"] != snapshot.manifest["files"]["closes.json"]
+                    or other["calendar_sha256"] != sha256(json_bytes(snapshot.manifest["request"]["sessions"]))):
+                continue
+            details = {}
+            for code in inputs["industry_codes"]:
+                daily = read_daily_rows(output_root / result["run_id"], result, code)
+                details[code] = summarize_window([row for row in daily if int(row["relative_day"]) >= 0])
+            comparable[date] = {"run_id": result["run_id"], "snapshot_id": other["snapshot_id"], "industries": details}
+            remaining.remove(date)
+            if not remaining:
+                break
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+    return comparable
 
 
 def archive_imported_docx(report: ResearchReport, root: Path = REPORT_ROOT) -> bytes:
@@ -129,6 +190,9 @@ def archive_imported_docx(report: ResearchReport, root: Path = REPORT_ROOT) -> b
         "report_id": report_id, "run_id": report.run_id, "event_id": report.inputs["event_id"],
         "document_version": report.inputs["document_version"], "snapshot_id": report.inputs["snapshot_id"],
         "policy_review_ids": report.inputs["policy_review_ids"], "event_window": report.inputs["event_window"],
+        "stock_snapshot_ids": {row["index_code"]: row["stocks"]["snapshot_id"]
+                               for row in report.outcomes if "stocks" in row},
+        "reference_run_ids": {date: ref["run_id"] for date, ref in report.reference_runs.items()},
         "template_version": report.template_version, "generated_at": current.generated_at,
         "filename": report.file_name, "sha256": sha256(body),
     }

@@ -57,8 +57,8 @@ class ImportedReportsTests(unittest.TestCase):
         save_market_event(self.case, "2025-01-08", "", "before_close", "官方公开记录", self.market)
         self.folder, self.run = self.run_window((-1, 1))
 
-    def run_window(self, window):
-        event_day = date.fromisoformat("2025-01-08")
+    def run_window(self, window, reference="2025-01-08"):
+        event_day = date.fromisoformat(reference)
         sessions = required_trading_dates(event_day, window)
 
         def fake_fetch(url, ssl_context=None):
@@ -79,7 +79,7 @@ class ImportedReportsTests(unittest.TestCase):
             patch("src.data.imported_market.fetch", side_effect=fake_fetch),
         ):
             return run_imported_study(
-                self.store, self.case, "2025-01-08", window, ["801880"], self.market, self.output,
+                self.store, self.case, reference, window, ["801880"], self.market, self.output,
             )
 
     def build(self, run=None, imported=None):
@@ -107,8 +107,20 @@ class ImportedReportsTests(unittest.TestCase):
         doc = Document(BytesIO(render_docx(report)))
         self.assertIn("描述性观察", "\n".join(p.text for p in doc.paragraphs))
         self.assertIn("P001（第 2 页）", "\n".join(p.text for p in doc.paragraphs))
-        self.assertEqual(doc.tables[0].rows[1].cells[3].text, format_percent(report.outcomes[0]["car"]))
-        self.assertEqual(len(doc.tables[1].rows), 12)
+        summary = {cell.text: i for i, cell in enumerate(doc.tables[0].rows[0].cells)}
+        self.assertEqual(doc.tables[0].cell(1, summary["完整窗 CAR"]).text, format_percent(report.outcomes[0]["car"]))
+        daily = next(table for table in doc.tables if table.cell(0, 1).text == "交易日")
+        self.assertEqual(len(daily.rows), 12)
+
+    def test_descriptive_counterpart_uses_same_revision_only(self):
+        save_market_event(self.case, "2025-01-08", "", "date", "只能核定日期", self.market)
+        _, primary = self.run_window((-1, 1))
+        self.assertEqual(self.build(primary).reference_runs, {})
+        _, next_day = self.run_window((-1, 1), "2025-01-09")
+        report = self.build(primary)
+        self.assertEqual(report.reference_runs["2025-01-09"]["run_id"], next_day["run_id"])
+        self.assertIn("car", report.reference_runs["2025-01-09"]["industries"]["801880"])
+        self.assertEqual(report.outcomes[0]["main_window"]["offsets"], (0, 1))
 
     def test_cross_case_and_damaged_daily_artifact_are_blocked(self):
         another = replace(self.imported, case_id="case-different")

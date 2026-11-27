@@ -2,7 +2,7 @@
 
 from bisect import bisect_left, bisect_right
 from datetime import date, datetime, time, timedelta, timezone
-from math import isfinite
+from math import fsum, isfinite
 from typing import Mapping
 
 import numpy as np
@@ -162,3 +162,26 @@ def _compound(growth: float | None, period_return: float | None) -> float | None
     if growth is None or period_return is None:
         return None
     return growth * (1 + period_return)
+
+
+def summarize_window(rows: list[dict]) -> dict:
+    """Aggregate a contiguous window using unrounded daily results."""
+    actual = benchmark = 1.0 if rows else None
+    abnormal, excess = [], []
+    for row in rows:
+        sector = row["actual_return"]
+        market = row["benchmark_return"]
+        sector = float(sector) if sector not in (None, "") else None
+        market = float(market) if market not in (None, "") else None
+        actual = _compound(actual, sector)
+        benchmark = _compound(benchmark, market)
+        if row["abnormal_return"] not in (None, ""):
+            abnormal.append(float(row["abnormal_return"]))
+        if sector is not None and market is not None:
+            excess.append(sector - market)
+    return {
+        "actual": actual - 1 if actual is not None else None,
+        "benchmark": benchmark - 1 if benchmark is not None else None,
+        "car": fsum(abnormal) if rows and len(abnormal) == len(rows) else None,
+        "market_adjusted": fsum(excess) if rows and len(excess) == len(rows) else None,
+    }

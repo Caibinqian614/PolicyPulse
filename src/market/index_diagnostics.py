@@ -28,19 +28,22 @@ def segment_cars(daily: list[dict], window: tuple[int, int]) -> list[dict]:
     return segments
 
 
-def _historical_percentile(snapshot: MarketSnapshot, inputs: dict, summary: dict, event_index: int) -> dict:
+def historical_percentile(
+    snapshot: MarketSnapshot, inputs: dict, summary: dict, window: tuple[int, int], car: float | None,
+) -> dict:
     output = {"percentile": None, "count": 0, "at_or_below": 0}
-    alpha, beta, car = (summary[key] for key in ("alpha", "beta", "car"))
+    alpha, beta = (summary[key] for key in ("alpha", "beta"))
     if None in (alpha, beta, car):
         return output
     calendar = snapshot.trading_dates
+    event_index = calendar.index(date.fromisoformat(inputs["event_date"]))
     actual = daily_returns(calendar, snapshot.prices[summary["index_code"]])
     market = daily_returns(calendar, snapshot.prices[inputs["benchmark_code"]])
     start, end = inputs["estimation_window"]
     dates = calendar[event_index + start:event_index + end + 1]
     residuals = [actual[day] - (alpha + beta * market[day])
                  if actual[day] is not None and market[day] is not None else None for day in dates]
-    first, last = inputs["event_window"]
+    first, last = window
     width = last - first + 1
     totals = []
     for start_index in range(len(residuals) - width + 1):
@@ -87,6 +90,6 @@ def calculate_index_diagnostics(
     event_index = snapshot.trading_dates.index(date.fromisoformat(inputs["event_date"]))
     return {
         "segments": segment_cars(daily, tuple(inputs["event_window"])),
-        "historical": _historical_percentile(snapshot, inputs, summary, event_index),
+        "historical": historical_percentile(snapshot, inputs, summary, tuple(inputs["event_window"]), summary["car"]),
         "ratios": {code: _event_day_ratios(snapshot, code, series, event_index) for code, series in bars.items()},
     }

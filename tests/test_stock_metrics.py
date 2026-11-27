@@ -89,3 +89,30 @@ class StockMetricsTests(unittest.TestCase):
             (root / "stocks" / result["run_id"] / "801790" / live["snapshot_id"] / "quotes.json").write_bytes(b"{}")
             with self.assertRaisesRegex(ValueError, "校验失败"):
                 read_stock_study(result, "801790", _study_rows(), root)
+
+    def test_report_main_stock_window_recomputes_returns_and_coverage(self):
+        result = {"run_id": "m8-0123456789abcdef"}
+        sessions = (*SESSIONS, "2025-01-10")
+        request = {"sessions": list(sessions), "event_date": sessions[2]}
+        rows = [{"trade_date": day, "relative_day": str(i - 1), "benchmark_return": "0.02",
+                 "actual_return": "0.01", "abnormal_return": "0",
+                 "cumulative_benchmark_return": "0.061208", "cumulative_actual_return": "0.030301"}
+                for i, day in enumerate(sessions[1:])]
+        normalized = {
+            "classification_updated_through": "2025-01-10", "quote_errors": [],
+            "quotes": {
+                "600030": {"name": "甲", "closes": dict(zip(sessions, (90, 100, 100, 100)))},
+                "601318": {"name": "乙", "closes": dict(zip(sessions[1:], (100, 101, 103)))},
+            },
+        }
+        with (
+            TemporaryDirectory(dir=Path(__file__).resolve().parents[1]) as directory,
+            patch("src.services.stock_study._study_request", return_value=request),
+            patch("src.services.stock_study.collect_stock_market", return_value=(normalized, {})),
+        ):
+            root = Path(directory)
+            run_stock_study(result, "801790", rows, root)
+            report = read_stock_study(result, "801790", rows, root, start_at_event=True)
+        self.assertEqual((report["window"]["count"], report["main"]["window"]["count"]), (1, 2))
+        self.assertAlmostEqual(report["main"]["window"]["market_return"], .0404)
+        self.assertEqual(report["main"]["window"]["beat_industry"], 1)
