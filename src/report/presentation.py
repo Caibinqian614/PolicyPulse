@@ -170,14 +170,24 @@ def _points(number: float) -> str:
     return f"{number * 100:+.4f} 个百分点"
 
 
+def _excerpt(text: str, limit: int) -> str:
+    text = text.rstrip("。")
+    if len(text) <= limit:
+        return text
+    breaks = list(re.finditer("[。；，]", text[:limit]))
+    if breaks and breaks[-1].start() >= limit // 2:
+        return text[:breaks[-1].start()] + "…"
+    return text[:limit] + "…"
+
+
 def summary_blocks(report: ResearchReport, row: dict):
     marker, main = _marker(report), row["main_window"]
     hypotheses = _hypothesis(row, report)
     if hypotheses:
         item = hypotheses[0]
         yield (f"行业层面　复核认为可能产生{RELATIONSHIPS[item['relationship']]}影响，方向为{_direction(hypotheses)}。"
-               f"{item['mechanism'].rstrip('。')}（{evidence_tags(item, report.pages)}）。"
-               f"关键条件为{_uncertainties(item)}。")
+               f"{_excerpt(item['mechanism'], 120)}（{evidence_tags(item, report.pages)}）。"
+               f"关键条件为{_excerpt(_uncertainties(item), 55)}。")
     else:
         yield "行业传导待核实。"
     pre = row["phases"][0][1]["car"]

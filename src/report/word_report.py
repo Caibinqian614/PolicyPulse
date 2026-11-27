@@ -66,7 +66,10 @@ def _add_body(document, report: ResearchReport) -> None:
                 document.add_paragraph(block)
             previous_table = isinstance(block, Table)
 
-    document.add_heading("原始来源链接", level=2)
+    heading = document.add_paragraph(style="Report Metadata")
+    heading.paragraph_format.keep_with_next = True
+    heading.paragraph_format.space_before = Pt(5)
+    heading.add_run("原始来源链接").bold = True
     for index, (name, url) in enumerate((*report.sources, METHOD_SOURCE)):
         if index % 2 == 0:
             paragraph = document.add_paragraph(style="Report Metadata")
