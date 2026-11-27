@@ -135,7 +135,7 @@ def render_imported_market(
                 st.link_button(f"上交所 {year} 年休市安排", url)
         if result["status"] != "complete":
             st.warning("部分行情或估计样本不足。逐日结果保留可计算的观测，缺失窗口的 CAR 留空。")
-        render_market_result(folder, result)
+        render_market_result(folder, result, market_root=root)
         return saved
     except (OSError, RuntimeError, sqlite3.Error, ValueError, KeyError) as error:
         st.error(f"市场分析暂不可用。{error}")

@@ -6,6 +6,7 @@ import sqlite3
 import streamlit as st
 
 from src.data.imported_cases import ImportedCase
+from src.data.imported_market import MARKET_ROOT
 from src.data.policy_case import PolicyCase
 from src.data.policy_store import PolicyStore
 from src.report.imported_report import archive_imported_docx, build_imported_report
@@ -126,4 +127,4 @@ def render_imported_reports(
     )
     if selection != CURRENT:
         with st.expander("归档运行图表与逐日结果"):
-            render_market_result(folder, result, widget_key=f"m9_history_{report.run_id}")
+            render_market_result(folder, result, widget_key=f"m9_history_{report.run_id}", market_root=MARKET_ROOT)

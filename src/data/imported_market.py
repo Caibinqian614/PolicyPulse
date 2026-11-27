@@ -4,6 +4,7 @@ import json
 import re
 import ssl
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import date, datetime, time
 from math import isfinite
 from pathlib import Path
@@ -12,7 +13,7 @@ from urllib.parse import urlencode
 from config.settings import MARKET_BENCHMARK
 from src.data.artifacts import persist_artifacts
 from src.data.m1_snapshot import json_bytes, sha256
-from src.data.m1_sources import BENCHMARK_URL, SW_INTERMEDIATE_URL, SW_URL, fetch, source_prices
+from src.data.m1_sources import BENCHMARK_URL, SW_INTERMEDIATE_URL, SW_URL, fetch, source_prices, source_quote_rows
 from src.data.market_snapshot import MarketSnapshot
 from src.market.event_study import CHINA_TIME
 from src.market.trading_calendar import CALENDAR_SOURCES, CALENDAR_VERSION
@@ -22,6 +23,25 @@ from src.policy.schemas import IMPORTED_INDUSTRIES
 MARKET_ROOT = Path(__file__).resolve().parents[2] / "data" / "processed" / "v02_m8"
 BENCHMARK = MARKET_BENCHMARK[1]
 SOURCE_VERSION = "sws-csi-close-1"
+
+
+@dataclass(frozen=True)
+class IndexBar:
+    high: float | None
+    low: float | None
+    amount: float | None
+
+
+def _optional_quote(value: object, *, allow_zero: bool = False) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not isfinite(number) or number < 0 or (number == 0 and not allow_zero):
+        return None
+    return number
 
 
 def _normalize_closes(
@@ -85,6 +105,39 @@ def read_archived_market(snapshot_id: str, root: Path = MARKET_ROOT) -> MarketSn
         raise ValueError("行情快照 ID 无效。")
     folder = root / "snapshots" / snapshot_id
     return _read_snapshot(folder, snapshot_id.rsplit("-", 1)[0] + "-")
+
+
+def read_archived_index_bars(snapshot: MarketSnapshot, code: str, root: Path = MARKET_ROOT) -> dict[date, IndexBar]:
+    name = f"{code}.json"
+    digest = snapshot.manifest["files"].get(name)
+    if code not in snapshot.prices or digest is None:
+        return {}
+    body = (root / "snapshots" / snapshot.manifest["snapshot_id"] / name).read_bytes()
+    if sha256(body) != digest:
+        raise ValueError(f"行情快照文件 {name} 校验失败。")
+    if code == BENCHMARK:
+        day_field, high_field, low_field, amount_field = "tradeDate", "high", "low", "tradingValue"
+    else:
+        # The daily trend feed maps bargainsum to amount and bargainamount to volume.
+        day_field, high_field, low_field, amount_field = "bargaindate", "maxindex", "minindex", "bargainsum"
+    bars = {}
+    for row in source_quote_rows(body, code, sw_codes=tuple(IMPORTED_INDUSTRIES)):
+        day = date.fromisoformat(str(row[day_field]))
+        if day not in snapshot.prices[code]:
+            continue
+        high, low = _optional_quote(row.get(high_field)), _optional_quote(row.get(low_field))
+        close = snapshot.prices[code][day]
+        if high is None or low is None or not low <= close <= high:
+            high = low = None
+        amount = _optional_quote(row.get(amount_field), allow_zero=True)
+        if day in bars:
+            previous = bars[day]
+            if (previous.high, previous.low) != (high, low):
+                high = low = None
+            if previous.amount != amount:
+                amount = None
+        bars[day] = IndexBar(high, low, amount)
+    return bars
 
 
 def load_or_fetch_market(

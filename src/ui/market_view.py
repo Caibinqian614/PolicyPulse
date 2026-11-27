@@ -8,7 +8,9 @@ import streamlit as st
 from config.settings import ESTIMATION_WINDOW, EVENT_WINDOW, MARKET_BENCHMARK
 from src.data.policy_case import PolicyCase
 from src.data.policy_store import PolicyStore
+from src.market.index_diagnostics import REFERENCE_OFFSETS
 from src.policy.schemas import INDUSTRIES
+from src.services.imported_study import load_index_diagnostics
 from src.services.policy_analysis import reviewed_industry_handoff
 from src.services.research_workspace import find_reviewed_result, read_daily_rows, run_reviewed_study
 
@@ -63,7 +65,9 @@ def render_market(
         st.error(f"市场分析未能载入。{error}")
 
 
-def render_market_result(folder: Path, result: dict, *, widget_key: str = "m4") -> None:
+def render_market_result(
+    folder: Path, result: dict, *, widget_key: str = "m4", market_root: Path | None = None,
+) -> None:
     inputs = result["inputs"]
     summaries = {entry["index_code"]: entry for entry in result["industries"]}
     code = st.selectbox(
@@ -91,6 +95,9 @@ def render_market_result(folder: Path, result: dict, *, widget_key: str = "m4") 
     metrics[1].metric("事件日 AR", _percent(event_day["abnormal_return"]))
     metrics[2].metric("窗口 CAR", _percent(summary["car"]))
 
+    if market_root is not None:
+        _render_index_diagnostics(inputs, summary, daily, market_root)
+
     st.subheader("累计实际收益")
     st.plotly_chart(_returns_chart(daily, summary["index_name"]), key=f"{widget_key}_returns_{code}")
     left, right = st.columns(2)
@@ -116,6 +123,62 @@ def render_market_result(folder: Path, result: dict, *, widget_key: str = "m4") 
             }
             for day in daily
         ])
+
+
+def _render_index_diagnostics(inputs: dict, summary: dict, daily: list[dict], market_root: Path) -> None:
+    st.subheader("指数层指标")
+    try:
+        diagnostics = load_index_diagnostics(inputs, summary, daily, market_root)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        st.warning(f"指数层指标暂不可用。{error}")
+        return
+
+    history = diagnostics["historical"]
+    ratios_by_code = diagnostics["ratios"]
+    sector = ratios_by_code[summary["index_code"]]
+    columns = st.columns(3)
+    percentile = history["percentile"]
+    columns[0].metric("同长度历史分位", "—" if percentile is None else f"{percentile:.2%}")
+    columns[1].metric("事件日成交额倍率", _multiple(sector["amount"]["ratio"]))
+    columns[2].metric("事件日振幅倍率", _multiple(sector["amplitude"]["ratio"]))
+    event_start, event_end = inputs["event_window"]
+    width = event_end - event_start + 1
+    if percentile is not None:
+        st.caption(f"估计期有 {history['count']} 个连续 {width} 日窗口，其中 {history['at_or_below']} 个的 CAR 不高于本次。")
+    else:
+        st.caption("计算历史分位需要完整的窗口 CAR、有效回归参数和同长度的连续历史收益。")
+
+    status = {"complete": "已计算", "incomplete": "缺少日 AR", "outside_window": "需更宽窗口"}
+    st.table([
+        {"阶段": row["label"], "相对交易日": f"[{row['window'][0]:+d}, {row['window'][1]:+d}]",
+         "分段 CAR": _percent(row["car"]), "状态": status[row["status"]]}
+        for row in diagnostics["segments"]
+    ])
+
+    with st.expander("指标口径与基准对照"):
+        start, end = REFERENCE_OFFSETS
+        st.caption(
+            f"倍率为事件日数值除以 [{start:+d}, {end:+d}] 交易日的有效样本中位数。"
+            "振幅为（当日最高点位 − 最低点位）÷ 前一交易日收盘点位。缺少行情或中位数为零时，倍率留空。"
+        )
+        st.caption("分段 CAR 为区间内日 AR 之和。同长度历史分位使用估计期内逐日滑动的完整窗口，作为描述性参照。")
+        names = {summary["index_code"]: summary["index_name"], inputs["benchmark_code"]: MARKET_BENCHMARK[0]}
+        rows = []
+        for code, ratios in ratios_by_code.items():
+            amplitude = ratios["amplitude"]["current"]
+            rows.append({
+                "指数": names[code],
+                "成交额倍率": _multiple(ratios["amount"]["ratio"]),
+                "成交额参考天数": ratios["amount"]["count"],
+                "事件日振幅": "—" if amplitude is None else f"{amplitude:.2%}",
+                "振幅倍率": _multiple(ratios["amplitude"]["ratio"]),
+                "振幅参考天数": ratios["amplitude"]["count"],
+            })
+        st.table(rows)
+
+
+def _multiple(value: float | None) -> str:
+    return "—" if value is None else f"{value:.2f} 倍"
 
 
 def _number(value: str) -> float | None:

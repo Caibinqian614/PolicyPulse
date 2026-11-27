@@ -9,11 +9,12 @@ from importlib.metadata import version
 from pathlib import Path
 
 from config.settings import APP_VERSION, ESTIMATION_WINDOW
-from src.data.imported_market import BENCHMARK, MARKET_ROOT, load_or_fetch_market
+from src.data.imported_market import BENCHMARK, MARKET_ROOT, load_or_fetch_market, read_archived_index_bars, read_archived_market
 from src.data.m1_snapshot import json_bytes, sha256
 from src.data.policy_case import PolicyCase
 from src.data.policy_store import PolicyStore, canonical_json, utc_now
 from src.market.event_study import CAR_EPSILON, DATE_RULE_VERSION, MIN_OBSERVATIONS, MODEL_VERSION
+from src.market.index_diagnostics import calculate_index_diagnostics
 from src.market.trading_calendar import CALENDAR_VERSION, required_trading_dates, resolve_published_event
 from src.policy.schemas import IMPORTED_INDUSTRIES
 from src.services.event_study_run import export_study
@@ -147,6 +148,16 @@ def _read_run(folder: Path) -> dict:
     if stored_id != folder.name or stored_id != result["run_id"]:
         raise ValueError("量化运行清单校验失败。")
     return result
+
+
+def load_index_diagnostics(inputs: dict, summary: dict, daily: list[dict], root: Path = MARKET_ROOT) -> dict:
+    snapshot = read_archived_market(inputs["snapshot_id"], root)
+    if (inputs["prices_sha256"] != snapshot.manifest["files"]["closes.json"]
+            or inputs["calendar_sha256"] != sha256(json_bytes(snapshot.manifest["request"]["sessions"]))):
+        raise ValueError("行情快照与本次运行不符。")
+    codes = (summary["index_code"], inputs["benchmark_code"])
+    bars = {code: read_archived_index_bars(snapshot, code, root) for code in codes}
+    return calculate_index_diagnostics(snapshot, inputs, summary, daily, bars)
 
 
 def _run_folders(output: Path) -> list[Path]:

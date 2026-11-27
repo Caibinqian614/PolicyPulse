@@ -140,9 +140,7 @@ def sw_taxonomy_matches(document: bytes, code: str, name: str) -> bool:
     return bool(re.search(rf"{code}\.SI[\s|]+{name}[\s|]+L1\b", text))
 
 
-def source_prices(
-    body: bytes, code: str, *, sw_codes: tuple[str, ...] = SW_CODES,
-) -> list[tuple[str, object]]:
+def source_quote_rows(body: bytes, code: str, *, sw_codes: tuple[str, ...] = SW_CODES) -> list[dict]:
     payload = json.loads(body)
     if code in sw_codes:
         entries = payload.get("data")
@@ -150,7 +148,7 @@ def source_prices(
             raise ValueError(f"{code} 申万行情响应为空。")
         if any(str(row.get("swindexcode")) != code for row in entries):
             raise ValueError(f"{code} 的申万响应中含其他指数代码。")
-        return [(row["bargaindate"], row["closeindex"]) for row in entries]
+        return entries
 
     entries = payload.get("data")
     if not isinstance(entries, list) or not entries:
@@ -160,4 +158,11 @@ def source_prices(
         for row in entries
     ):
         raise ValueError("基准行情返回的代码或名称与沪深 300 不符。")
-    return [(row["tradeDate"], row["close"]) for row in entries]
+    return entries
+
+
+def source_prices(
+    body: bytes, code: str, *, sw_codes: tuple[str, ...] = SW_CODES,
+) -> list[tuple[str, object]]:
+    date_field, close_field = ("bargaindate", "closeindex") if code in sw_codes else ("tradeDate", "close")
+    return [(row[date_field], row[close_field]) for row in source_quote_rows(body, code, sw_codes=sw_codes)]
