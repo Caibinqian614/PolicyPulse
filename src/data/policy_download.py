@@ -1,32 +1,54 @@
-"""Read official policy URLs without following redirects to arbitrary hosts."""
+"""Download policy material over HTTPS from public addresses."""
 
 import http.client
 from ipaddress import ip_address
+import re
 import socket
 import ssl
 from time import monotonic
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 
 MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
-OFFICIAL_DOMAINS = ("gov.cn",)
 REDIRECT_CODES = {301, 302, 303, 307, 308}
+DNS_NAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
-def _official_url(value: str) -> str:
+def is_government_url(value: str) -> bool:
+    host = (urlsplit(value).hostname or "").rstrip(".")
+    return host == "gov.cn" or host.endswith(".gov.cn")
+
+
+def normalize_policy_url(value: str, *, reference_only: bool = False) -> str:
+    """Normalize a download URL or a source reference that is never fetched."""
     try:
         url = urlsplit(value.strip())
         host = url.hostname
+        port = url.port
+        schemes = ("http", "https") if reference_only else ("https",)
         if (
-            url.scheme != "https" or not host or url.username is not None
-            or url.password is not None or url.port not in (None, 443)
-            or not any(host.endswith("." + domain) for domain in OFFICIAL_DOMAINS)
-            or "\\" in url.netloc
+            url.scheme not in schemes or not host or url.username is not None
+            or url.password is not None
+            or (not reference_only and port not in (None, 443))
+            or port == 0
+            or "\\" in url.netloc or "%" in host
         ):
             raise ValueError
+        if ":" in host:
+            authority = f"[{ip_address(host)}]"
+        else:
+            authority = host.encode("idna").decode("ascii").lower().removesuffix(".")
+            if len(authority) > 253 or not DNS_NAME.fullmatch(authority):
+                raise ValueError
     except ValueError as error:
-        raise ValueError("请输入以 https:// 开头的中国政府官网政策链接（.gov.cn）。") from error
-    return urlunsplit(("https", host, url.path or "/", url.query, ""))
+        if reference_only:
+            raise ValueError("请为粘贴的正文填写有效的 HTTP 或 HTTPS 来源链接。") from error
+        raise ValueError("请输入公开可访问的 HTTPS 链接。链接须使用标准 HTTPS 端口。") from error
+    if port is not None and port != (443 if url.scheme == "https" else 80):
+        authority = f"{authority}:{port}"
+    path = quote(url.path or "/", safe="/:@!$&'()*+,;=%")
+    query = quote(url.query, safe="/?:@!$&'()*+,;=%")
+    return urlunsplit((url.scheme, authority, path, query, url.fragment if reference_only else ""))
 
 
 def _public_address(host: str) -> str:
@@ -55,12 +77,12 @@ class _PublicHTTPSConnection(http.client.HTTPSConnection):
 
 
 def download_policy(value: str) -> tuple[str, str, bytes]:
-    """Return the final official URL, declared media type and original bytes."""
-    url = _official_url(value)
+    """Return the final public HTTPS URL, declared media type and original bytes."""
+    url = normalize_policy_url(value)
     try:
         for _ in range(4):
             parts = urlsplit(url)
-            host = parts.netloc
+            host = parts.hostname
             address = _public_address(host)
             target = urlunsplit(("", "", parts.path, parts.query, ""))
             connection = _PublicHTTPSConnection(host, address)
@@ -74,7 +96,7 @@ def download_policy(value: str) -> tuple[str, str, bytes]:
                         location = response.getheader("Location")
                         if not location:
                             raise ValueError("政策网站返回了无目标的跳转。")
-                        url = _official_url(urljoin(url, location))
+                        url = normalize_policy_url(urljoin(url, location))
                         continue
                     if response.status != 200:
                         raise ValueError(f"政策网站返回 HTTP {response.status}。可下载原文件后上传。")

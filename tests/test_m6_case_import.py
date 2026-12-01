@@ -5,7 +5,7 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, call, patch
 
 from docx import Document
 import pymupdf
@@ -13,10 +13,12 @@ import pymupdf
 from src.data.imported_cases import list_imported_cases, load_imported_case, save_imported_case
 from src.data.policy_download import download_policy
 from src.data.pdf_ocr import read_ocr_paragraphs
-from src.data.policy_import import import_file, import_link
+from src.data.policy_import import import_file, import_link, import_pasted_text
 
 
 URL = "https://example.gov.cn/zhengce/policy.html"
+WECHAT_URL = "https://mp.weixin.qq.com/s/example"
+WECHAT_VERIFICATION = "https://mp.weixin.qq.com/mp/wappoc_appmsgcaptcha"
 HTML = """
 <html lang="zh"><head><meta charset="utf-8"><title>政府网站</title>
 <meta property="article:published_time" content="2025-03-05T20:30:00Z"></head>
@@ -42,6 +44,174 @@ class PolicyImportTests(unittest.TestCase):
         self.assertNotIn("导航项目", [segment.text for segment in result.segments])
         self.assertEqual(result.segments[0].paragraph_id, "P001")
         self.assertEqual((result.clue.date, result.clue.time), ("2025-03-06", "04:30:00"))
+
+    def test_wechat_extracts_article_sections_and_ignores_page_chrome(self):
+        html = """
+        <h1 id="activity-name">公众号文章</h1><time id="publish_time">2025-03-06 09:30</time>
+        <div id="js_content" style="visibility: hidden">
+        <section><span>支持</span><strong>科技创新</strong>。</section>
+        <section><p>申请按规定进行。</p></section></div><aside>转发与关注</aside>
+        """.encode("utf-8")
+        with patch("src.data.policy_import.download_policy", return_value=(WECHAT_URL, "text/html; charset=UTF-8", html)):
+            result = import_link(WECHAT_URL)
+        self.assertEqual(result.title, "公众号文章")
+        self.assertEqual([s.text for s in result.segments], ["支持科技创新。", "申请按规定进行。"])
+        self.assertEqual((result.clue.date, result.clue.time), ("2025-03-06", "09:30:00"))
+
+    def test_wechat_verification_recommends_paste_without_archiving_the_page(self):
+        html = "<main>环境异常，请完成验证</main>".encode("utf-8")
+        with patch("src.data.policy_import.download_policy", return_value=(WECHAT_VERIFICATION, "text/html", html)):
+            with self.assertRaisesRegex(ValueError, "微信要求完成访问验证.*手动粘贴正文"):
+                import_link(WECHAT_URL)
+
+    def test_cctv_reads_article_from_inline_payload_when_visible_body_is_empty(self):
+        url = "https://news.cctv.cn/2026/11/13/ARTIexample.shtml"
+        html = r"""
+        <main><h1>储能政策报道</h1><div class="info">来源：央视新闻 | 2026年11月13日 15:58:58</div>
+        <div id="content_area"></div></main>
+        <script type="text/javascript">
+        var contentdate = '<p>强化&nbsp;<strong>产业支持</strong>。</p>\n<p>项目名为 \'示例\'。</p>'
+        </script><div class="aside"><p>推荐新闻</p></div>
+        """.encode("utf-8")
+        with patch("src.data.policy_import.download_policy", return_value=(url, "text/html; charset=UTF-8", html)):
+            result = import_link(url)
+        self.assertEqual(result.title, "储能政策报道")
+        self.assertEqual([s.text for s in result.segments], ["强化 产业支持。", "项目名为 '示例'。"])
+        self.assertEqual((result.clue.date, result.clue.time), ("2026-11-13", "15:58:58"))
+        self.assertEqual(result.raw, html)
+        self.assertEqual(result.final_url, url)
+
+    def test_cctv_prefers_populated_article_html(self):
+        url = "https://news.cctv.cn/2026/11/13/ARTIexample.shtml"
+        html = """
+        <h1>政策报道</h1><div id="content_area"><p>网页正文。</p></div>
+        <script>var contentdate = '<p>旧版本正文。</p>';</script>
+        """.encode("utf-8")
+        with patch("src.data.policy_import.download_policy", return_value=(url, "text/html; charset=UTF-8", html)):
+            result = import_link(url)
+        self.assertEqual([s.text for s in result.segments], ["网页正文。"])
+
+    def test_reads_structured_article_body_when_html_has_no_article_container(self):
+        url = "https://news.example.org/policy.html"
+        html = r"""
+        <script type="application/ld+json">
+        {"@graph":[{"headline":"产业政策报道","articleBody":"明确支持对象。\n下一段报道。","datePublished":"2025-03-06"}]}
+        </script><div>导航</div>
+        """.encode("utf-8")
+        with patch("src.data.policy_import.download_policy", return_value=(url, "text/html; charset=UTF-8", html)):
+            result = import_link(url)
+        self.assertEqual(result.title, "产业政策报道")
+        self.assertEqual([s.text for s in result.segments], ["明确支持对象。", "下一段报道。"])
+        self.assertEqual(result.clue.date, "2025-03-06")
+
+    def test_recognizes_body_names_across_html_naming_conventions(self):
+        url = "https://news.example.org/policy.html"
+        for label in ("article_content", "article-content", "articleContent", "entry-body"):
+            with self.subTest(label=label):
+                html = f"""
+                <h1>公告解读</h1><span id="pubtime_baidu">2025-09-02 17:51:15</span>
+                <div class="{label}"><div><p>第一条<strong>政策规定</strong>。</p><p>第二条政策规定。</p></div></div>
+                <div><p>猜你喜欢</p></div>
+                """.encode("utf-8")
+                with patch("src.data.policy_import.download_policy", return_value=(url, "text/html; charset=UTF-8", html)):
+                    result = import_link(url)
+                self.assertEqual([s.text for s in result.segments], ["第一条政策规定。", "第二条政策规定。"])
+                self.assertEqual(result.clue.time, "17:51:15")
+
+    def test_infers_article_body_by_prose_when_page_has_no_article_markup(self):
+        url = "https://publisher.example.net/234"
+        paragraphs = [
+            "有关部门提出根据现有设备运行情况逐步完善相关管理制度，支持符合条件的生产主体办理备案。",
+            "各地可以结合实际明确项目申报时间和范围，并按相关标准公开有关项目的核验和评估结果。",
+            "经营机构应当按照新规定建立项目跟踪记录，全面说明资金来源、资金用途和主要实施进度。",
+        ]
+        content = "".join(f"<p>{text}</p>" for text in paragraphs)
+        html = f"""
+        <header><h1><img src="logo.png" alt="站点标识"></h1><h1>新规解读</h1></header>
+        <div data-layout="x17"><h2>实施要求</h2>{content}</div>
+        <aside><div>{content * 3}</div></aside>
+        """.encode("utf-8")
+        with patch("src.data.policy_import.download_policy", return_value=(url, "text/html; charset=UTF-8", html)):
+            result = import_link(url)
+        self.assertEqual(result.title, "新规解读")
+        self.assertEqual([s.text for s in result.segments], ["实施要求", *paragraphs])
+
+    def test_article_metadata_finds_correct_heading_and_visible_publication_date(self):
+        url = "https://publisher.example.net/release"
+        html = """
+        <meta name="ArticleTitle" content="发布会政策全文">
+        <meta name="PubDate" content="2026-08-01 21:47:08">
+        <h2>发布会政策全文</h2><div>日期：2024-09-24 来源：发布机构</div>
+        <div id="article-body"><p>发布会正文。</p></div>
+        <div><h1>网站年度报表</h1></div>
+        """.encode("utf-8")
+        with patch("src.data.policy_import.download_policy", return_value=(url, "text/html; charset=UTF-8", html)):
+            result = import_link(url)
+        self.assertEqual(result.title, "发布会政策全文")
+        self.assertEqual((result.clue.date, result.clue.time), ("2024-09-24", ""))
+        self.assertEqual([s.text for s in result.segments], ["发布会正文。"])
+
+    def test_marked_wrapper_prefers_prose_over_surrounding_widgets(self):
+        url = "https://publisher.example.net/policy"
+        first = "政策机构明确了投资管理的适用范围和具体步骤，并规定受理、审查、公告和反馈的流程。" * 5
+        second = "申请主体应当提交项目登记、执行进度和财务状况等材料，以便核对有关条件是否满足。" * 5
+        widget = "站点版权与推荐内容，仅供读者继续浏览。" * 10
+        html = f"""
+        <h1>政策全文</h1><div class="article_content">
+        <div><p>{first}</p><p>{second}</p></div><div>{widget}</div>
+        </div>
+        """.encode("utf-8")
+        with patch("src.data.policy_import.download_policy", return_value=(url, "text/html; charset=UTF-8", html)):
+            result = import_link(url)
+        self.assertEqual([s.text for s in result.segments], [first, second])
+
+    def test_issue_date_by_headline_takes_precedence_over_template_metadata(self):
+        url = "https://newspaper.example.org/issue.html"
+        html = """
+        <meta name="publishdate" content="2013-07-17">
+        <h1>政策解读</h1><h2></h2><p class="sec">第 5 版
+        <span class="newstime">2025年04月03日</span></p>
+        <article><p>这是一篇政策解读。</p></article>
+        """.encode("utf-8")
+        with patch("src.data.policy_import.download_policy", return_value=(url, "text/html; charset=UTF-8", html)):
+            result = import_link(url)
+        self.assertEqual(result.clue.date, "2025-04-03")
+        self.assertEqual(result.clue.evidence, "网页标题旁 · 2025年04月03日")
+
+    def test_document_title_and_content_body_can_import_without_h1(self):
+        url = "https://publisher.example.net/layout"
+        html = """
+        <head><title>关于资金使用的公告</title></head>
+        <div id="ContentBody"><p>先按规定备案。</p><p>再核对资金用途。</p></div>
+        """.encode("utf-8")
+        with patch("src.data.policy_import.download_policy", return_value=(url, "text/html; charset=UTF-8", html)):
+            result = import_link(url)
+        self.assertEqual(result.title, "关于资金使用的公告")
+        self.assertEqual([s.text for s in result.segments], ["先按规定备案。", "再核对资金用途。"])
+
+    def test_does_not_import_a_news_listing_as_article_text(self):
+        url = "https://publisher.example.net/"
+        teaser = "点击查看各地产业政策从申报到落地的最新动态，附项目名单及相关事项的办理指南与联系方式。"
+        links = "".join(f'<li><p><a href="/{i}">{teaser}</a></p></li>' for i in range(8))
+        html = f"<main><h1>政策新闻列表</h1><ul>{links}</ul></main>".encode("utf-8")
+        with patch("src.data.policy_import.download_policy", return_value=(url, "text/html; charset=UTF-8", html)):
+            with self.assertRaisesRegex(ValueError, "未能从网页响应定位文章正文"):
+                import_link(url)
+
+    def test_pasted_article_can_be_reopened_with_provenance_without_downloading(self):
+        source = "http://example.org/news/#body"
+        body = "第一段政策正文。\r\n\r\n第二段政策正文。"
+        with patch("src.data.policy_import.download_policy") as download:
+            draft = import_pasted_text(source, "转载文章", body)
+            download.assert_not_called()
+        self.assertEqual(draft.raw, body.encode("utf-8"))
+        self.assertEqual([s.paragraph_id for s in draft.segments], ["P001", "P002"])
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "cases.db"
+            case_id, _ = save_imported_case(path, draft, title=draft.title, day="", clock="", evidence="")
+            case = load_imported_case(path, case_id)
+        self.assertEqual((case.source_kind, case.source_url, case.final_url), ("text", source, source))
+        self.assertEqual(case.segments, draft.segments)
 
     def test_pdf_keeps_page_locations_and_blank_scan_is_rejected(self):
         with pymupdf.open() as doc:
@@ -110,8 +280,13 @@ class PolicyImportTests(unittest.TestCase):
 
     def test_links_validate_destinations_before_connecting(self):
         with patch("src.data.policy_download.socket.getaddrinfo") as resolve:
-            for address in ("http://example.gov.cn/policy.html", "https://localhost/index", "https://example.net/"):
-                with self.assertRaises(ValueError):
+            for address in (
+                "http://example.gov.cn/policy.html",
+                "https://localhost/index",
+                "https://example.org:8443/policy.html",
+                "https://user@example.org/policy.html",
+            ):
+                with self.subTest(address=address), self.assertRaisesRegex(ValueError, "HTTPS 链接"):
                     download_policy(address)
             resolve.assert_not_called()
         with (
@@ -121,6 +296,41 @@ class PolicyImportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "公开的服务器"):
                 download_policy(URL)
             connection.assert_not_called()
+
+    def test_public_link_import_retains_original_url_and_final_destination(self):
+        original = "https://example.org/政策"
+        final = "https://publisher.example.net/policy.html"
+        redirect = MagicMock(status=302)
+        redirect.getheader.return_value = final
+        document = MagicMock(status=200)
+        document.getheader.return_value = "text/html"
+        document.read1.side_effect = [HTML, b""]
+        with (
+            patch("src.data.policy_download._public_address", return_value="8.8.8.8") as resolve,
+            patch("src.data.policy_download._PublicHTTPSConnection") as connect,
+        ):
+            conn = connect.return_value
+            conn.getresponse.return_value.__enter__.side_effect = [redirect, document]
+            result = import_link(original)
+        self.assertEqual(resolve.call_args_list, [call("example.org"), call("publisher.example.net")])
+        self.assertEqual(connect.call_args_list, [call("example.org", "8.8.8.8"), call("publisher.example.net", "8.8.8.8")])
+        self.assertEqual(conn.request.call_args_list[0].args[:2], ("GET", "/%E6%94%BF%E7%AD%96"))
+        self.assertEqual((result.source_url, result.final_url, result.title), (original, final, "政策标题"))
+
+    def test_redirect_to_nonpublic_address_is_rejected_before_connecting(self):
+        with (
+            patch("src.data.policy_download.socket.getaddrinfo", side_effect=[
+                [(0, 0, 0, "", ("8.8.8.8", 443))],
+                [(0, 0, 0, "", ("127.0.0.1", 443))],
+            ]),
+            patch("src.data.policy_download._PublicHTTPSConnection") as connect,
+        ):
+            response = connect.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 302
+            response.getheader.return_value = "https://internal.example.org/policy.html"
+            with self.assertRaisesRegex(ValueError, "公开的服务器"):
+                download_policy(URL)
+            connect.assert_called_once_with("example.gov.cn", "8.8.8.8")
 
     def test_store_keeps_original_bytes_and_separates_cases(self):
         draft = import_file("a.docx", _docx("第一份政策材料。"))

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from src.data.artifacts import persist_artifacts
-from src.data.imported_market import _normalize_closes, load_or_fetch_market
+from src.data.imported_market import SW_HISTORY_URL, _normalize_closes, load_or_fetch_market
 from src.data.market_snapshot import MarketSnapshot
 from src.data.policy_case import PolicyCase
 from src.market.trading_calendar import (
@@ -130,11 +130,13 @@ class ImportedStudyTests(unittest.TestCase):
         gap_dates = [calendar[calendar.index(self.event_day) - offset].strftime("%Y%m%d") for offset in (20, 19, 18)]
         industry = {day: 2 * price for day, price in quotes.items() if day not in gap_dates}
 
-        def public_fetch(url, context=None):
+        def public_fetch(url, context=None, **kwargs):
             if url.endswith(".crt"):
                 return b"issuer"
             if "indexCode=000300" in url:
                 return _quote_rows("000300", quotes.items())
+            if url.startswith(SW_HISTORY_URL):
+                raise OSError("historical report unavailable")
             return _quote_rows("801880", industry.items())
 
         args = dict(event_date=self.event_day, event_window=window)
@@ -157,6 +159,43 @@ class ImportedStudyTests(unittest.TestCase):
             reused = load_or_fetch_market(["801880"], calendar, self.root, **args)
         self.assertEqual(reused, older)
         fetch.assert_not_called()
+
+    def test_history_report_fills_only_missing_dates_and_archives_the_raw_source(self):
+        days = (date(2025, 1, 2), date(2025, 1, 3), date(2025, 1, 6))
+        code = "801880"
+        trend = _quote_rows(code, [("20250102", 100), ("20250106", 104)])
+
+        def public_fetch(url, context=None, **kwargs):
+            if url.endswith(".crt"):
+                return b"issuer"
+            if "indexCode=000300" in url:
+                return _quote_rows("000300", [("20250102", 200), ("20250103", 201), ("20250106", 202)])
+            if url.startswith(SW_HISTORY_URL):
+                self.assertIn("start_date=2025-01-03&end_date=2025-01-03", url)
+                return report
+            return trend
+
+        row = {"swindexcode": code, "bargaindate": "2025-01-03T08:00:00+08:00", "closeindex": "101.5"}
+        other_date = dict(row, bargaindate="2025-01-02", closeindex="500")
+        report = json.dumps({"code": "200", "data": {"results": [row, other_date]}}).encode()
+        with (
+            patch("src.data.imported_market.fetch", side_effect=public_fetch),
+            patch("src.data.imported_market.ssl.create_default_context", return_value=Mock(verify_flags=0)),
+        ):
+            improved = load_or_fetch_market([code], days, self.root)
+            report = json.dumps({"code": "200", "data": {"results": [dict(row, swindexcode="801110")]}}).encode()
+            selected = load_or_fetch_market([code], days, self.root, refresh=True)
+
+        self.assertEqual(improved.prices[code], {days[0]: 100, days[1]: 101.5, days[2]: 104})
+        self.assertEqual(improved.manifest["coverage"][code]["observed"], 3)
+        supplement = improved.manifest["quote_supplements"][code]
+        self.assertEqual(supplement["dates"], ["2025-01-03"])
+        (name, url), = supplement["sources"].items()
+        self.assertTrue(url.startswith(SW_HISTORY_URL))
+        folder = self.root / "snapshots" / improved.manifest["snapshot_id"]
+        self.assertEqual((folder / f"{code}.json").read_bytes(), trend)
+        self.assertIn(b"101.5", (folder / name).read_bytes())
+        self.assertEqual(selected, improved)
 
     def test_atomic_publication_recovers_from_transient_windows_denial(self):
         rename = Path.rename

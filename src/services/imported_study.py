@@ -145,6 +145,8 @@ def run_imported_study(
         "car_epsilon": CAR_EPSILON,
         "versions": {name: version(name) for name in ("numpy", "statsmodels")},
     }
+    if "quote_supplements" in manifest:
+        inputs["quote_supplements"] = manifest["quote_supplements"]
     return export_study(inputs, snapshot.trading_dates, snapshot.prices, IMPORTED_INDUSTRIES, output, prefix="m8")
 
 

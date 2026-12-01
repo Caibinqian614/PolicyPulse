@@ -6,7 +6,7 @@ import ssl
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from math import isfinite
 from pathlib import Path
 from urllib.parse import urlencode
@@ -24,6 +24,7 @@ from src.policy.schemas import IMPORTED_INDUSTRIES
 MARKET_ROOT = Path(__file__).resolve().parents[2] / "data" / "processed" / "v02_m8"
 BENCHMARK = MARKET_BENCHMARK[1]
 SOURCE_VERSION = "sws-csi-close-1"
+SW_HISTORY_URL = "https://www.swsresearch.com/institute-sw/api/index_analysis/index_analysis_report/"
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,45 @@ def _normalize_closes(
     if not prices:
         raise ValueError(f"{code} 在所需日期内没有收盘点位。")
     return prices, duplicates
+
+
+def _supplement_sw_closes(
+    code: str, missing: set[date], context: ssl.SSLContext,
+) -> tuple[dict[str, float], dict[str, bytes], dict[str, str]]:
+    prices, files, sources = {}, {}, {}
+    while missing:
+        first = min(missing)
+        batch = {day for day in missing if (day - first) < timedelta(days=45)}
+        missing = missing - batch
+        url = SW_HISTORY_URL + "?" + urlencode({
+            "page": 1, "page_size": 50, "index_type": "一级行业", "start_date": first.isoformat(),
+            "end_date": max(batch).isoformat(), "type": "DAY", "swindexcode": code,
+        })
+        try:
+            raw = fetch(url, context, timeout=8, attempts=1)
+            payload = json.loads(raw)
+            rows = payload["data"]["results"]
+            if str(payload["code"]) != "200" or not isinstance(rows, list):
+                raise ValueError("申万历史报表响应无效。")
+            recovered = {}
+            for row in rows:
+                if str(row["swindexcode"]) != code:
+                    raise ValueError("申万历史报表返回了不同的指数代码。")
+                day = datetime.fromisoformat(row["bargaindate"]).date()
+                if day in batch:
+                    value = _optional_quote(row["closeindex"])
+                    day_key = day.isoformat()
+                    if value is None or recovered.get(day_key, value) != value:
+                        raise ValueError("申万历史报表包含无效或冲突的收盘点位。")
+                    recovered[day_key] = value
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        if recovered:
+            name = f"{code}-history-{first.isoformat()}.json"
+            prices.update(recovered)
+            files[name] = raw
+            sources[name] = url
+    return prices, files, sources
 
 
 def _request_content(codes: list[str], calendar: tuple[date, ...], calendar_version: str) -> dict:
@@ -231,14 +271,22 @@ def load_or_fetch_market(
     closes = {}
     coverage = {}
     source_errors = {}
+    supplements = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
         for code, raw, prices, duplicate_count, error in pool.map(fetch_series, (*codes, BENCHMARK)):
-            closes[code] = prices
-            coverage[code] = {"observed": len(prices), "expected": len(calendar), "duplicates": duplicate_count}
             if error is not None:
                 source_errors[code] = error
             else:
                 raw_files[f"{code}.json"] = raw
+                if code != BENCHMARK and len(prices) < len(calendar):
+                    missing = {day for day in calendar if day.isoformat() not in prices}
+                    recovered, files, sources = _supplement_sw_closes(code, missing, context)
+                    if recovered:
+                        prices.update(recovered)
+                        raw_files.update(files)
+                        supplements[code] = {"dates": sorted(recovered), "sources": sources}
+            closes[code] = prices
+            coverage[code] = {"observed": len(prices), "expected": len(calendar), "duplicates": duplicate_count}
 
     if BENCHMARK in source_errors:
         if previous is not None:
@@ -262,6 +310,8 @@ def load_or_fetch_market(
         "source_errors": source_errors,
         "files": {file: sha256(body) for file, body in files.items()},
     }
+    if supplements:
+        manifest["quote_supplements"] = supplements
     manifest_bytes = json_bytes(manifest)
     folder = persist_artifacts(snapshots, prefix + sha256(manifest_bytes)[:20], {**files, "manifest.json": manifest_bytes})
     fetched = _read_snapshot(folder, prefix)

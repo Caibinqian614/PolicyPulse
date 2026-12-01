@@ -150,6 +150,10 @@ def render_imported_market(
             for code, url in result["inputs"]["quote_sources"].items():
                 label = "中证指数" if code == "000300" else "申万宏源研究"
                 st.link_button(f"{label} · {code}", url)
+            for code, item in result["inputs"].get("quote_supplements", {}).items():
+                st.caption(f"{IMPORTED_INDUSTRIES[code]} · 申万历史报表补齐 {len(item['dates'])} 个交易日")
+                for num, url in enumerate(item["sources"].values(), start=1):
+                    st.link_button(f"查看补取行情 · {code} · {num}", url)
             for year, url in result["inputs"]["calendar_sources"].items():
                 st.link_button(f"上交所 {year} 年休市安排", url)
         if result["status"] != "complete" and len(result["industries"]) > 1:

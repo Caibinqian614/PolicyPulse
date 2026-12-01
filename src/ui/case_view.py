@@ -6,8 +6,8 @@ import sqlite3
 import streamlit as st
 
 from src.data.imported_cases import ImportedCase, save_imported_case
-from src.data.policy_download import MAX_DOCUMENT_BYTES
-from src.data.policy_import import PublicationClue, Segment, import_file, import_link
+from src.data.policy_download import MAX_DOCUMENT_BYTES, is_government_url
+from src.data.policy_import import MAX_TEXT_CHARS, PublicationClue, Segment, import_file, import_link, import_pasted_text
 
 
 NEW_CASE = "new"
@@ -15,9 +15,13 @@ DEMO_CASE = "demo"
 CASE_LIBRARY = "library"
 
 
-def _source(name: str, url: str) -> None:
+def _source(name: str, url: str, kind: str) -> None:
     if url:
         st.link_button("打开政策来源", url)
+        if kind == "text":
+            st.caption("本案正文由用户粘贴。请对照来源页面核对内容及完整性。")
+        if not is_government_url(url):
+            st.warning("来源域名不属于 gov.cn。请对照发布机构的原始公告，核对正文及首次公开时间。")
     else:
         st.text(f"上传文件  {name}")
 
@@ -64,37 +68,57 @@ def render_case_library(cases: list[tuple[str, str]]) -> None:
 
 def render_new_case(store_path: Path) -> None:
     st.header("新建分析")
-    mode = st.radio("材料来源", ["官方政策链接", "上传文件"], horizontal=True)
-    if mode == "官方政策链接":
-        url = st.text_input("政策链接", placeholder="https://www.gov.cn/…", max_chars=2000)
+    mode = st.radio("材料来源", ["政策链接", "上传文件"], horizontal=True)
+    by_link = mode == "政策链接"
+    if by_link:
+        url = st.text_input("政策链接", placeholder="https://…", max_chars=2000)
+        st.caption("请优先使用政府官方网站发布的政策原文，选择域名为 `gov.cn` 或以 `.gov.cn` 结尾的链接。若页面要求登录、验证，或正文提取失败，可手动粘贴正文。")
     else:
         file = st.file_uploader("政策文件", type=["pdf", "docx"], max_upload_size=MAX_DOCUMENT_BYTES // (1024 * 1024))
         st.caption("支持 PDF 和 DOCX，每份最多 10 MiB。Windows 可在本机识别没有可提取文字的页面。")
 
-    fingerprint = (mode, url.strip()) if mode == "官方政策链接" else (mode, file.file_id if file else None)
+    fingerprint = (mode, url.strip()) if by_link else (mode, file.file_id if file else None)
+    prepared = None
+    extract_failed = False
     if st.button("提取正文", type="primary"):
         st.session_state.pop("m6_draft", None)
         try:
             with st.spinner("正在提取政策正文，图像页面需要逐页识别…"):
-                if mode == "官方政策链接":
-                    draft = import_link(url)
+                if by_link:
+                    prepared = import_link(url)
                 elif file is not None:
-                    draft = import_file(file.name, file.getvalue())
+                    prepared = import_file(file.name, file.getvalue())
                 else:
                     raise ValueError("请先上传政策文件。")
         except ValueError as error:
+            extract_failed = True
             st.error(str(error))
-        else:
-            st.session_state["m6_draft"] = draft
-            st.session_state["m6_draft_input"] = fingerprint
-            st.session_state["m6_draft_revision"] = st.session_state.get("m6_draft_revision", 0) + 1
+
+    if by_link and url.strip():
+        with st.expander("手动粘贴正文", expanded=extract_failed):
+            st.caption("打开上方来源链接，复制文章标题和正文。图片为主的材料可另存为 PDF 后上传。")
+            with st.form(f"m6_paste_{hash(url.strip())}"):
+                article_title = st.text_input("文章标题", max_chars=240)
+                body = st.text_area("文章正文", max_chars=MAX_TEXT_CHARS, height=170)
+                pasted = st.form_submit_button("核对粘贴的正文")
+            if pasted:
+                st.session_state.pop("m6_draft", None)
+                try:
+                    prepared = import_pasted_text(url, article_title, body)
+                except ValueError as error:
+                    st.error(str(error))
+
+    if prepared is not None:
+        st.session_state["m6_draft"] = prepared
+        st.session_state["m6_draft_input"] = fingerprint
+        st.session_state["m6_draft_revision"] = st.session_state.get("m6_draft_revision", 0) + 1
 
     draft = st.session_state.get("m6_draft")
     if draft is None or st.session_state.get("m6_draft_input") != fingerprint:
         return
 
     st.subheader("核对材料")
-    _source(draft.source_name, draft.final_url)
+    _source(draft.source_name, draft.final_url, draft.source_kind)
     _clue(draft.clue)
     if draft.unreadable_pages:
         pages = "、".join(map(str, draft.unreadable_pages))
@@ -129,7 +153,7 @@ def render_imported_case(case: ImportedCase) -> None:
     st.header("案例与资料")
     st.text(case.title)
     st.caption(f"案例 {case.case_id} · 文档 {case.doc_id}")
-    _source(case.source_name, case.final_url)
+    _source(case.source_name, case.final_url, case.source_kind)
     shown = {
         "datetime": case.published_at,
         "date": f"{case.published_date}（仅日期）",

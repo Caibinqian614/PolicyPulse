@@ -86,6 +86,7 @@ def build_imported_report(
         or inputs["calendar_version"] != snapshot["request"]["calendar_version"]
         or inputs["industry_codes"] != snapshot["request"]["codes"]
         or inputs["quote_sources"] != snapshot["quote_sources"]
+        or inputs.get("quote_supplements", {}) != snapshot.get("quote_supplements", {})
         or inputs["calendar_sources"] != snapshot["calendar_sources"]
         or inputs["coverage"] != snapshot["coverage"]
         or inputs["source_errors"] != snapshot["source_errors"]
@@ -94,7 +95,8 @@ def build_imported_report(
 
     analysis = _archived_review(store, case, inputs)
     publication_links = re.findall(r"https?://[^\s，。；、）]+", event["evidence"])
-    sources = [("政策原文", case.source_url)] if case.source_url else []
+    source_label = "用户提供的来源链接" if imported.source_kind == "text" else "政策原文"
+    sources = [(source_label, case.source_url)] if case.source_url else []
     sources.extend(("公开时间依据", url.rstrip(".,;)")) for url in dict.fromkeys(publication_links))
     sources.extend((f"上交所 {year} 年交易日历依据", url) for year, url in inputs["calendar_sources"].items())
     for code, url in inputs["quote_sources"].items():
@@ -102,6 +104,9 @@ def build_imported_report(
             f"申万宏源研究 · {IMPORTED_INDUSTRIES[code]}（{code}）"
         )
         sources.append((label, url))
+    for code, item in inputs.get("quote_supplements", {}).items():
+        for url in item["sources"].values():
+            sources.append((f"申万宏源研究历史报表 · {IMPORTED_INDUSTRIES[code]}（{code}）", url))
 
     notes = re.sub(r"https?://[^\s，。；、）]+", "", event["evidence"]).strip()
     source_note = f"材料 {imported.source_name}。"
